@@ -154,21 +154,33 @@ async function openaiCompatible(t: Task): Promise<LlmResult> {
   const key = process.env.LLM_API_KEY;
   if (!key) throw new Error("LLM_API_KEY is not set.");
   const base = (process.env.LLM_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, "");
-  const content = `${t.input?.kind === "text" ? t.input.text.slice(0, 24_000) + "\n\n" : ""}${t.prompt}`;
-  const res = await fetch(`${base}/chat/completions`, {
-    method: "POST",
-    signal: AbortSignal.timeout(55_000),
-    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model: process.env.LLM_MODEL || "llama-3.3-70b-versatile",
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: t.system },
-        { role: "user", content },
-      ],
-    }),
-  });
-  if (res.status === 429) throw new Error("LLM rate limit hit. Try again shortly.");
+  const content = `${t.input?.kind === "text" ? t.input.text.slice(0, t.deeper ? 8_000 : 20_000) + "\n\n" : ""}${t.prompt}`;
+  const call = () =>
+    fetch(`${base}/chat/completions`, {
+      method: "POST",
+      signal: AbortSignal.timeout(55_000),
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: process.env.LLM_MODEL || "openai/gpt-oss-120b",
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: t.system },
+          { role: "user", content },
+        ],
+      }),
+    });
+  let res = await call();
+  if (res.status === 429) {
+    const body = await res.text();
+    const m = /try again in (?:(\d+)m)?([\d.]+)s/i.exec(body);
+    const wait = m ? Number(m[1] ?? 0) * 60 + Number(m[2]) : null;
+    if (wait !== null && wait <= 20) {
+      await new Promise((r) => setTimeout(r, wait * 1000 + 300));
+      res = await call();
+    }
+    if (res.status === 429)
+      throw new Error(`LLM rate limit hit (free tier). Try again${wait !== null ? ` in ${Math.ceil(wait)}s` : " in a minute"}.`);
+  }
   if (!res.ok) throw new Error(`LLM error ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
   return clean(data?.choices?.[0]?.message?.content ?? "");

@@ -1,11 +1,20 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, apiQueued, Dropped, Offline, send, Unauthorized, type Collection, type Depth } from "@/lib/api";
+import { api, apiQueued, Dropped, Offline, reachable, send, Unauthorized, type Collection, type Depth } from "@/lib/api";
 
 type Captured = { sourceId: string; title: string; count: number };
 import DepthPicker, { loadDepth, saveDepth } from "./DepthPicker";
 
 const URL_RE = /^https?:\/\/\S+$/i;
+
+function Spinner({ light }: { light?: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className={`inline-block h-4 w-4 animate-spin rounded-full border-2 border-t-transparent ${light ? "border-white" : "border-indigo-600"}`}
+    />
+  );
+}
 
 export default function Capture({
   initialUrl,
@@ -22,6 +31,7 @@ export default function Capture({
   const [collection, setCollection] = useState("");
   const [collections, setCollections] = useState<Collection[]>([]);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
   const [fromClipboard, setFromClipboard] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -45,6 +55,23 @@ export default function Capture({
 
   const isUrl = URL_RE.test(value.trim());
 
+  const upload = (fd: FormData) =>
+    new Promise<Captured>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/capture");
+      xhr.upload.onprogress = (e) => e.lengthComputable && setProgress(Math.round((e.loaded / e.total) * 100));
+      xhr.onerror = async () => reject((await reachable()) ? new Dropped("The upload was interrupted.") : new Offline());
+      xhr.onload = () => {
+        let data: { error?: string } = {};
+        try { data = JSON.parse(xhr.responseText); } catch {}
+        if (xhr.status === 401) reject(new Unauthorized());
+        else if (xhr.status >= 200 && xhr.status < 300) resolve(data as Captured);
+        else reject(new Error(data.error || `Request failed (${xhr.status})`));
+      };
+      setProgress(0);
+      xhr.send(fd);
+    }).finally(() => setProgress(null));
+
   const post = (deferred: boolean) => {
     if (file) {
       const fd = new FormData();
@@ -52,7 +79,7 @@ export default function Capture({
       fd.set("collectionId", collection);
       fd.set("depth", depth);
       if (deferred) fd.set("deferred", "1");
-      return api<Captured>("/api/capture", { method: "POST", body: fd });
+      return upload(fd);
     }
     return api<Captured>("/api/capture", send("POST", { [isUrl ? "url" : "text"]: value.trim(), collectionId: collection, depth, deferred }));
   };
@@ -174,10 +201,25 @@ export default function Capture({
           onClick={learnNow}
           className="rounded-lg bg-indigo-600 py-3 font-medium text-white disabled:opacity-50"
         >
-          {busy ? "Working…" : "Learn now"}
+          {busy ? <span className="inline-flex items-center justify-center gap-2"><Spinner light />Working…</span> : "Learn now"}
         </button>
       </div>
-      {busy && <p className="text-xs text-neutral-500">This can take up to a minute for long videos or PDFs.</p>}
+      {progress !== null && (
+        <div role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+          <div className="mb-1 flex justify-between text-xs text-neutral-500">
+            <span>{progress < 100 ? `Uploading ${file?.name ?? "file"}…` : "Upload complete - reading the PDF…"}</span>
+            <span>{progress}%</span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
+            <div className="h-full rounded-full bg-indigo-600 transition-all" style={{ width: `${progress}%` }} />
+          </div>
+        </div>
+      )}
+      {busy && progress === null && (
+        <p className="flex items-center gap-2 text-xs text-neutral-500">
+          <Spinner /> This can take up to a minute for long videos or PDFs.
+        </p>
+      )}
       {msg && <p className={`text-sm ${msg.ok ? "text-green-600" : "text-red-500"}`}>{msg.text}</p>}
     </div>
   );

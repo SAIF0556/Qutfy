@@ -184,6 +184,8 @@ async function main() {
 
 async function watch() {
   console.log(`Watching ${BASE} - the app now shows your laptop as ON. Ctrl+C to stop. Model: ${MODEL}`);
+  // Ping on its own timer: building a long item can take minutes and the app would think the laptop left.
+  setInterval(() => call("/api/laptop", { method: "POST" }).catch(() => {}), 15_000);
   const bad = new Set(); // sources that failed this session, so we don't retry them in a loop
   for (;;) {
     try {

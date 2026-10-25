@@ -3,6 +3,7 @@ import type { Card, Collection, Depth, Source } from "./store";
 import { enqueue } from "./outbox";
 
 export class Unauthorized extends Error {}
+export class Dropped extends Error {}
 export class Offline extends Error {
   constructor() {
     super("You're offline.");
@@ -24,7 +25,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(path, init);
   } catch {
-    if (await reachable()) throw new Error("The connection dropped while this was running. Try again, or tap Save for later.");
+    if (await reachable()) throw new Dropped("The connection dropped while this was running.");
     throw new Offline();
   }
   const data = await res.json().catch(() => ({}));

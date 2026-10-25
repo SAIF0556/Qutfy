@@ -7,6 +7,7 @@ import Stash from "./Stash";
 import Capture from "./Capture";
 import Gallery from "./Gallery";
 import Learn from "./Learn";
+import { flush, useConnection } from "@/lib/outbox";
 
 type Tab = "today" | "gallery" | "stash" | "capture";
 const TABS: { id: Tab; label: string; icon: string }[] = [
@@ -22,12 +23,22 @@ export default function App({ initialUrl }: { initialUrl?: string }) {
   const [refreshKey, setRefreshKey] = useState(0);
   const [learningId, setLearningId] = useState<string | null>(null);
 
+  const { online, pending } = useConnection();
+
   const check = useCallback(() => {
     api<{ authed: boolean }>("/api/session")
       .then((d) => setAuthed(d.authed))
       .catch((e) => setAuthed(e instanceof Unauthorized ? false : false));
   }, []);
   useEffect(() => { check(); }, [check]);
+
+  useEffect(() => {
+    if (!authed) return;
+    const sync = () => flush().then(() => setRefreshKey((k) => k + 1));
+    sync();
+    window.addEventListener("online", sync);
+    return () => window.removeEventListener("online", sync);
+  }, [authed]);
 
   if (authed === null) return <p className="m-auto text-neutral-500">Loading…</p>;
   if (!authed) return <Login onDone={check} />;
@@ -43,6 +54,11 @@ export default function App({ initialUrl }: { initialUrl?: string }) {
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
       <header className="px-4 pt-4 text-xl font-semibold">IdeaNest</header>
+      {(!online || pending > 0) && (
+        <p className="mx-4 mt-2 rounded-lg bg-amber-100 px-3 py-1.5 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          {online ? `Syncing ${pending} change${pending > 1 ? "s" : ""}…` : `Offline - your saved ideas still work${pending ? `, ${pending} change${pending > 1 ? "s" : ""} will sync later` : ""}.`}
+        </p>
+      )}
       <main className="flex-1 pb-20">
         {tab === "today" && <Today refreshKey={refreshKey} />}
         {tab === "gallery" && <Gallery refreshKey={refreshKey} onOpen={setLearningId} />}

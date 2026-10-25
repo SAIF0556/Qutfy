@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { api, send, type Card } from "@/lib/api";
+import { api, apiQueued, send, type Card } from "@/lib/api";
 
 export default function Today({ refreshKey }: { refreshKey: number }) {
   const [cards, setCards] = useState<Card[] | null>(null);
@@ -43,7 +43,7 @@ export default function Today({ refreshKey }: { refreshKey: number }) {
     );
 
   const answer = async (remembered: boolean) => {
-    await api("/api/review", send("POST", { id: card.id, remembered })).catch((e) => setErr(e.message));
+    await apiQueued("/api/review", send("POST", { id: card.id, remembered })).catch((e) => setErr(e.message));
     setI(i + 1);
     setShown(false);
   };

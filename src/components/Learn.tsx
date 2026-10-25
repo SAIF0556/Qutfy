@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, send, type Card, type Source } from "@/lib/api";
+import { api, apiQueued, Offline, send, type Card, type Source } from "@/lib/api";
 
 type Level = { parentId: string | null; ids: string[]; index: number };
 
@@ -22,6 +22,7 @@ export default function Learn({ sourceId, onExit }: { sourceId: string; onExit: 
   useEffect(() => {
     api<{ source: Source; cards: Card[] }>(`/api/sources/${sourceId}`)
       .then((d) => {
+        api(`/api/sources/${sourceId}`, send("PATCH", { opened: true })).catch(() => {});
         setSource(d.source);
         setCards(d.cards);
         const roots = d.cards.filter((c) => !c.parentId);
@@ -40,14 +41,14 @@ export default function Learn({ sourceId, onExit }: { sourceId: string; onExit: 
   const setIndex = (index: number) => {
     setAtEnd(false);
     setLevels((ls) => ls.map((l, i) => (i === ls.length - 1 ? { ...l, index } : l)));
-    if (levels.length === 1) api(`/api/sources/${sourceId}`, send("PATCH", { resumeIndex: index })).catch(() => {});
+    if (levels.length === 1) apiQueued(`/api/sources/${sourceId}`, send("PATCH", { resumeIndex: index })).catch(() => {});
   };
 
   const next = () => {
     if (!card || !level) return;
     if (!card.learned) {
       setCards((cs) => cs.map((c) => (c.id === card.id ? { ...c, learned: true } : c)));
-      api(`/api/cards/${card.id}`, send("PATCH", { learned: true })).catch(() => {});
+      apiQueued(`/api/cards/${card.id}`, send("PATCH", { learned: true })).catch(() => {});
     }
     if (level.index < level.ids.length - 1) setIndex(level.index + 1);
     else setAtEnd(true);
@@ -64,7 +65,7 @@ export default function Learn({ sourceId, onExit }: { sourceId: string; onExit: 
         children = d.cards;
         setCards((cs) => [...cs, ...d.cards]);
       } catch (e) {
-        setErr((e as Error).message);
+        setErr(e instanceof Offline ? "Go Deep needs an internet connection." : (e as Error).message);
         setBusy(false);
         return;
       }

@@ -72,7 +72,9 @@ async function run(t: Task): Promise<LlmResult> {
   const provider = process.env.LLM_PROVIDER || "gemini";
   if (provider === "mock") return mock(t);
   try {
-    return await (provider === "openai" ? openaiCompatible(t) : gemini(t));
+    if (provider === "openai") return await openaiCompatible(t);
+    if (provider === "anthropic") return await anthropic(t);
+    return await gemini(t);
   } catch (e) {
     if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))
       throw new Error("The LLM didn't respond within 55 seconds. Try again, or check the model name in .env.local.");
@@ -146,6 +148,40 @@ async function gemini(t: Task): Promise<LlmResult> {
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) throw new Error("Gemini returned an empty response (content may be blocked).");
   return clean(text);
+}
+
+async function anthropic(t: Task): Promise<LlmResult> {
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (!key) throw new Error("ANTHROPIC_API_KEY is not set (create one at console.anthropic.com).");
+  const input = t.input;
+  if (input?.kind === "youtube")
+    throw new Error("Claude can't watch YouTube links. Use LLM_PROVIDER=gemini for videos.");
+  const content: unknown[] = [];
+  if (input?.kind === "pdf")
+    content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: input.base64 } });
+  else if (input) content.push({ type: "text", text: input.text });
+  content.push({ type: "text", text: t.prompt });
+
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    signal: AbortSignal.timeout(55_000),
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": key,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: process.env.ANTHROPIC_MODEL || "claude-haiku-5-5",
+      max_tokens: t.depth === "deep" || t.depth === "auto" ? 8000 : 4000,
+      system: t.system,
+      messages: [{ role: "user", content }],
+    }),
+  });
+  if (res.status === 429) throw new Error("Claude API rate limit hit. Try again shortly.");
+  if (!res.ok) throw new Error(`Claude API error ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const data = await res.json();
+  const text = (data?.content ?? []).find((b: { type: string }) => b.type === "text")?.text;
+  return clean(text ?? "");
 }
 
 async function openaiCompatible(t: Task): Promise<LlmResult> {

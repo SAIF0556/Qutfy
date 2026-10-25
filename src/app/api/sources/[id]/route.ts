@@ -9,7 +9,6 @@ export async function GET(req: Request, { params }: Ctx) {
     const { id } = await params;
     const found = await getSource(id);
     if (!found) return fail(new Error("Source not found."), 404);
-    await updateSource(id, { opened: true });
     return Response.json({ source: found.source, cards: await sourceCards(id) });
   } catch (e) {
     return fail(e);
@@ -21,7 +20,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
   try {
     const { id } = await params;
     const b = await req.json();
-    await updateSource(id, { resumeIndex: b.resumeIndex, title: b.title });
+    await updateSource(id, { resumeIndex: b.resumeIndex, title: b.title, opened: !!b.opened });
     return Response.json({ ok: true });
   } catch (e) {
     return fail(e);

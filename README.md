@@ -36,16 +36,33 @@ Note: on Gemini's free tier, Google may use prompts to improve its models. Avoid
 
 ## Deploy for phone use (free)
 
-1. Create a Turso database (free) and set `DATABASE_URL` / `DATABASE_AUTH_TOKEN`.
-2. Push to GitHub and import into Vercel.
-3. Set env vars: `APP_PASSPHRASE` (required, the URL is public), `GEMINI_API_KEY`, the Turso vars.
-4. Open the URL on your phone and use "Add to Home Screen". On Android, IdeaNest also appears in
-   the share sheet. iOS doesn't support share targets, so paste links on iOS.
+Nothing runs on your laptop once this is deployed.
+
+1. **Turso** (database): sign up at turso.tech, create a database, then copy its URL (`libsql://...`) and
+   create an auth token.
+2. **GitHub**: push this folder to a (private) repository.
+3. **Vercel**: import the repo, then add these environment variables:
+   - `APP_PASSPHRASE`: required, because the URL is public.
+   - `DATABASE_URL` and `DATABASE_AUTH_TOKEN`: from Turso.
+   - `LLM_PROVIDER` plus that provider's key and model (see `.env.example`).
+4. Open the Vercel URL on your phone and choose "Add to Home Screen".
+
+Switching LLM later is only an environment-variable change in Vercel (then redeploy): `gemini`, `openai`
+(Groq, OpenRouter, OpenAI, DeepSeek, Ollama...), or `anthropic` (Claude API).
+
+## Offline (metro mode)
+
+After one online visit the app shell loads without a connection. Open the Gallery while online and every
+learned source is cached, so you can read, learn and use Go Deep branches you already generated. Things you
+do offline (marking cards learned, review answers, resume position, "Save for later") are stored on the
+phone and synced when you're back online. Capturing with an LLM and generating new Go Deep branches need
+internet. Tip: open the Gallery and Today tabs before you go underground.
 
 ## Layout
 
 - `src/lib/store.ts`: libSQL schema and queries (local file or Turso)
-- `src/lib/llm.ts`: provider abstraction (Gemini / OpenAI-compatible / mock)
+- `src/lib/llm.ts`: provider abstraction (Gemini / OpenAI-compatible / Anthropic / mock)
+- `public/sw.js`, `src/lib/outbox.ts`: offline cache and change queue
 - `src/lib/capture.ts`: URL/PDF/YouTube/text to cards pipeline
 - `src/app/api/*`: route handlers, protected by the passphrase cookie
 - `src/components/*`: Today (review), Stash, Capture

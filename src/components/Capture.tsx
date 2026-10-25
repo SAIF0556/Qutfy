@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, send, type Collection, type Depth } from "@/lib/api";
+import { api, apiQueued, Offline, send, type Collection, type Depth } from "@/lib/api";
 import DepthPicker, { loadDepth, saveDepth } from "./DepthPicker";
 
 const URL_RE = /^https?:\/\/\S+$/i;
@@ -55,10 +55,17 @@ export default function Capture({
         fd.set("depth", depth);
         r = await api("/api/capture", { method: "POST", body: fd });
       } else {
-        r = await api(
-          "/api/capture",
-          send("POST", { [isUrl ? "url" : "text"]: value.trim(), collectionId: collection, depth, deferred }),
-        );
+        const req = send("POST", { [isUrl ? "url" : "text"]: value.trim(), collectionId: collection, depth, deferred });
+        const done = deferred
+          ? await apiQueued<typeof r>("/api/capture", req)
+          : await api<typeof r>("/api/capture", req);
+        if (!done) {
+          setValue("");
+          setFromClipboard(false);
+          setMsg({ ok: true, text: "You're offline - saved on this phone. It will sync to your gallery when you're back online." });
+          return;
+        }
+        r = done;
       }
       setValue("");
       setFile(null);
@@ -68,7 +75,10 @@ export default function Capture({
         onSaved();
       } else onLearn(r.sourceId);
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({
+        ok: false,
+        text: e instanceof Offline ? "You're offline. Tap Save for later - it will sync when you're back online." : (e as Error).message,
+      });
     } finally {
       setBusy(false);
     }

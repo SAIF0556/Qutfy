@@ -19,7 +19,13 @@ export default function Gallery({
 
   const load = useCallback(() => {
     api<{ sources: Source[] }>("/api/sources")
-      .then((d) => { setSources(d.sources); setErr(""); })
+      .then((d) => {
+        setSources(d.sources);
+        setErr("");
+        // warm the offline cache with every ready source (the service worker stores the responses)
+        if (navigator.onLine)
+          d.sources.filter((s) => s.status === "ready").slice(0, 20).forEach((s) => fetch(`/api/sources/${s.id}`).catch(() => {}));
+      })
       .catch((e) => setErr(e.message));
   }, []);
   useEffect(() => { load(); }, [load, refreshKey]);

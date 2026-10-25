@@ -1,0 +1,60 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { api, Unauthorized } from "@/lib/api";
+import Login from "./Login";
+import Today from "./Today";
+import Stash from "./Stash";
+import Capture from "./Capture";
+
+type Tab = "today" | "stash" | "capture";
+const TABS: { id: Tab; label: string; icon: string }[] = [
+  { id: "today", label: "Today", icon: "☀️" },
+  { id: "stash", label: "Stash", icon: "📚" },
+  { id: "capture", label: "Capture", icon: "＋" },
+];
+
+export default function App({ initialUrl }: { initialUrl?: string }) {
+  const [authed, setAuthed] = useState<boolean | null>(null);
+  const [tab, setTab] = useState<Tab>(initialUrl ? "capture" : "today");
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const check = useCallback(() => {
+    api<{ authed: boolean }>("/api/session")
+      .then((d) => setAuthed(d.authed))
+      .catch((e) => setAuthed(e instanceof Unauthorized ? false : false));
+  }, []);
+  useEffect(() => { check(); }, [check]);
+
+  if (authed === null) return <p className="m-auto text-neutral-500">Loading…</p>;
+  if (!authed) return <Login onDone={check} />;
+
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
+      <header className="px-4 pt-4 text-xl font-semibold">IdeaNest</header>
+      <main className="flex-1 pb-20">
+        {tab === "today" && <Today refreshKey={refreshKey} />}
+        {tab === "stash" && <Stash refreshKey={refreshKey} />}
+        {tab === "capture" && (
+          <Capture
+            initialUrl={initialUrl}
+            onDone={() => { setRefreshKey((k) => k + 1); }}
+          />
+        )}
+      </main>
+      <nav className="fixed inset-x-0 bottom-0 border-t border-neutral-200 bg-background pb-[env(safe-area-inset-bottom)] dark:border-neutral-800">
+        <div className="mx-auto grid max-w-xl grid-cols-3">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`flex flex-col items-center py-2 text-xs ${tab === t.id ? "font-semibold text-indigo-600" : "text-neutral-500"}`}
+            >
+              <span className="text-lg">{t.icon}</span>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </nav>
+    </div>
+  );
+}

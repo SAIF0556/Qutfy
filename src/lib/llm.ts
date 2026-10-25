@@ -71,8 +71,13 @@ type Task = {
 async function run(t: Task): Promise<LlmResult> {
   const provider = process.env.LLM_PROVIDER || "gemini";
   if (provider === "mock") return mock(t);
-  if (provider === "openai") return openaiCompatible(t);
-  return gemini(t);
+  try {
+    return await (provider === "openai" ? openaiCompatible(t) : gemini(t));
+  } catch (e) {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))
+      throw new Error("The LLM didn't respond within 55 seconds. Try again, or check the model name in .env.local.");
+    throw e;
+  }
 }
 
 function clean(raw: string): LlmResult {
@@ -90,7 +95,7 @@ function clean(raw: string): LlmResult {
 async function gemini(t: Task): Promise<LlmResult> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set. Get a free key at aistudio.google.com/apikey.");
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
   const parts: unknown[] = [];
   const input = t.input;
@@ -105,6 +110,7 @@ async function gemini(t: Task): Promise<LlmResult> {
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
       method: "POST",
+      signal: AbortSignal.timeout(55_000),
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: t.system }] },
@@ -151,6 +157,7 @@ async function openaiCompatible(t: Task): Promise<LlmResult> {
   const content = `${t.input?.kind === "text" ? t.input.text.slice(0, 24_000) + "\n\n" : ""}${t.prompt}`;
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
+    signal: AbortSignal.timeout(55_000),
     headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
     body: JSON.stringify({
       model: process.env.LLM_MODEL || "llama-3.3-70b-versatile",

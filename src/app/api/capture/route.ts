@@ -30,6 +30,8 @@ export async function POST(req: Request) {
       await capture({
         url: b.url,
         text: b.text,
+        title: typeof b.title === "string" ? b.title : undefined,
+        kind: b.kind === "pdf" ? "pdf" : undefined,
         collectionId: b.collectionId || null,
         depth: depthOf(b.depth),
         deferred: !!b.deferred,

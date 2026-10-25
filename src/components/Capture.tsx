@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, apiQueued, Dropped, Offline, reachable, send, Unauthorized, type Collection, type Depth } from "@/lib/api";
+import { api, apiQueued, Dropped, Offline, send, Unauthorized, type Collection, type Depth } from "@/lib/api";
 
 type Captured = { sourceId: string; title: string; count: number };
 import DepthPicker, { loadDepth, saveDepth } from "./DepthPicker";
@@ -31,7 +31,7 @@ export default function Capture({
   const [collection, setCollection] = useState("");
   const [collections, setCollections] = useState<Collection[]>([]);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<number | null>(null);
+  const [reading, setReading] = useState(false);
   const [fromClipboard, setFromClipboard] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -55,31 +55,27 @@ export default function Capture({
 
   const isUrl = URL_RE.test(value.trim());
 
-  const upload = (fd: FormData) =>
-    new Promise<Captured>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/capture");
-      xhr.upload.onprogress = (e) => e.lengthComputable && setProgress(Math.round((e.loaded / e.total) * 100));
-      xhr.onerror = async () => reject((await reachable()) ? new Dropped("The upload was interrupted.") : new Offline());
-      xhr.onload = () => {
-        let data: { error?: string } = {};
-        try { data = JSON.parse(xhr.responseText); } catch {}
-        if (xhr.status === 401) reject(new Unauthorized());
-        else if (xhr.status >= 200 && xhr.status < 300) resolve(data as Captured);
-        else reject(new Error(data.error || `Request failed (${xhr.status})`));
-      };
-      setProgress(0);
-      xhr.send(fd);
-    }).finally(() => setProgress(null));
+  // PDFs are read here in the browser and only their text is sent: no upload size limit, and the
+  // server's LLM only needs to support text.
+  const pdfText = async (f: File) => {
+    const { extractText, getDocumentProxy } = await import("unpdf");
+    const pdf = await getDocumentProxy(new Uint8Array(await f.arrayBuffer()));
+    const { text } = await extractText(pdf, { mergePages: true });
+    const body = text.trim().slice(0, 60_000);
+    if (body.length < 100) throw new Error("Couldn't read text from that PDF (it may be a scan).");
+    return body;
+  };
 
-  const post = (deferred: boolean) => {
+  const post = async (deferred: boolean) => {
     if (file) {
-      const fd = new FormData();
-      fd.set("file", file);
-      fd.set("collectionId", collection);
-      fd.set("depth", depth);
-      if (deferred) fd.set("deferred", "1");
-      return upload(fd);
+      setReading(true);
+      let text: string;
+      try {
+        text = await pdfText(file);
+      } finally {
+        setReading(false);
+      }
+      return api<Captured>("/api/capture", send("POST", { text, title: file.name, kind: "pdf", collectionId: collection, depth, deferred }));
     }
     return api<Captured>("/api/capture", send("POST", { [isUrl ? "url" : "text"]: value.trim(), collectionId: collection, depth, deferred }));
   };
@@ -204,20 +200,9 @@ export default function Capture({
           {busy ? <span className="inline-flex items-center justify-center gap-2"><Spinner light />Working…</span> : "Learn now"}
         </button>
       </div>
-      {progress !== null && (
-        <div role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
-          <div className="mb-1 flex justify-between text-xs text-neutral-500">
-            <span>{progress < 100 ? `Uploading ${file?.name ?? "file"}…` : "Upload complete - reading the PDF…"}</span>
-            <span>{progress}%</span>
-          </div>
-          <div className="h-2 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
-            <div className="h-full rounded-full bg-indigo-600 transition-all" style={{ width: `${progress}%` }} />
-          </div>
-        </div>
-      )}
-      {busy && progress === null && (
+      {busy && (
         <p className="flex items-center gap-2 text-xs text-neutral-500">
-          <Spinner /> This can take up to a minute for long videos or PDFs.
+          <Spinner /> {reading ? `Reading ${file?.name ?? "the PDF"}…` : "This can take up to a minute for long videos or PDFs."}
         </p>
       )}
       {msg && <p className={`text-sm ${msg.ok ? "text-green-600" : "text-red-500"}`}>{msg.text}</p>}

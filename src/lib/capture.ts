@@ -23,6 +23,9 @@ const YT = /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?|shorts\/|live\
 export type CaptureArgs = {
   url?: string;
   text?: string;
+  /** For text read from a PDF in the browser. */
+  title?: string;
+  kind?: "pdf";
   file?: { name: string; bytes: Buffer };
   collectionId?: string | null;
   depth?: Depth;
@@ -125,11 +128,12 @@ async function prepare(args: CaptureArgs, keepText = false): Promise<Prepared> {
   const text = args.text?.trim();
   if (text) {
     const body = text.slice(0, MAX_CHARS);
+    const title = args.title?.slice(0, 120) || body.split(/\n/)[0].slice(0, 60) || "Pasted text";
     return {
-      input: { kind: "text", text: body },
-      kind: "text",
+      input: { kind: "text", title: args.title ? title : undefined, text: body },
+      kind: args.kind === "pdf" ? "pdf" : "text",
       url: null,
-      title: body.split(/\n/)[0].slice(0, 60) || "Pasted text",
+      title,
       raw: body,
     };
   }

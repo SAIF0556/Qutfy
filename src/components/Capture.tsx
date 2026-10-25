@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, apiQueued, Dropped, Offline, send, Unauthorized, type Collection, type Depth } from "@/lib/api";
+import { api, apiQueued, Offline, send, type Collection, type Depth } from "@/lib/api";
 
 type Captured = { sourceId: string; title: string; count: number };
 import DepthPicker, { loadDepth, saveDepth } from "./DepthPicker";
@@ -86,9 +86,8 @@ export default function Capture({
     setFromClipboard(false);
   };
 
-  // Always save first (a quick request), then build: by the laptop if it's on, else by the server's LLM.
-  // Building runs as its own request and we watch the item's status, so a dropped phone connection
-  // can't lose the work - at worst the item waits in the Gallery.
+  // Claude-only: save first (a quick request). If the laptop watcher is on, Claude Code writes the cards
+  // within a minute or two and we watch the item's status; otherwise it waits in the Gallery.
   const learnNow = async () => {
     setBusy(true);
     setMsg(null);
@@ -96,25 +95,18 @@ export default function Capture({
       const laptop = await api<{ laptop: boolean }>("/api/laptop").then((d) => d.laptop, () => false);
       const r = await post(true);
       reset();
-      setMsg({ ok: true, text: laptop ? "Your laptop is writing the cards…" : "Writing the cards…" });
-      const st: { failure: Error | null } = { failure: null };
-      if (!laptop)
-        api(`/api/sources/${r.sourceId}/learn`, send("POST", { depth })).catch((e) => {
-          if (e instanceof Unauthorized) st.failure = e;
-          else if (!(e instanceof Dropped) && !(e instanceof Offline)) st.failure = e;
-        });
-      for (const deadline = Date.now() + (laptop ? 240_000 : 120_000); Date.now() < deadline && !st.failure; ) {
+      if (!laptop) {
+        setMsg({ ok: true, text: "Saved. Your laptop is off - Claude will build it when you run `npm run watch`." });
+        onSaved();
+        return;
+      }
+      setMsg({ ok: true, text: "Claude is writing the cards on your laptop…" });
+      for (let tries = 0; tries < 140; tries++) {
         await new Promise((res) => setTimeout(res, 3000));
         const d = await api<{ source: { status: string } }>(`/api/sources/${r.sourceId}`).catch(() => null);
         if (d?.source.status === "ready") return onLearn(r.sourceId);
       }
-      if (st.failure instanceof Unauthorized) throw st.failure;
-      setMsg({
-        ok: true,
-        text: st.failure
-          ? `Couldn't build it right now (${st.failure.message}). It's saved in your Gallery and will be built later.`
-          : "Still being written - it's saved in your Gallery and will be ready shortly.",
-      });
+      setMsg({ ok: true, text: "Still being written - it's saved in your Gallery and will be ready shortly." });
       onSaved();
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Offline ? "You're offline. Tap Save for later - it will sync when you're back online." : (e as Error).message });

@@ -23,7 +23,8 @@ loadEnvFile(".env.nightly");
 
 const BASE = (process.env.IDEANEST_URL || "").replace(/\/$/, "");
 const PASS = process.env.IDEANEST_PASSPHRASE ?? "";
-const MODEL = process.env.NIGHTLY_MODEL || "sonnet";
+const MODEL = process.env.NIGHTLY_MODEL || "claude-opus-5-5";
+const EFFORT = process.env.NIGHTLY_EFFORT || "high";
 const CLAUDE = process.env.CLAUDE_BIN || "claude";
 const args = process.argv.slice(2);
 const DRY = args.includes("--dry");
@@ -55,12 +56,12 @@ async function login() {
 
 function runClaude(system, input) {
   return new Promise((resolve, reject) => {
-    const p = spawn(CLAUDE, ["-p", "--model", MODEL, "--tools", "", "--no-session-persistence", "--system-prompt", system], {
+    const p = spawn(CLAUDE, ["-p", "--model", MODEL, "--effort", EFFORT, "--tools", "", "--no-session-persistence", "--system-prompt", system], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
     let err = "";
-    const timer = setTimeout(() => { p.kill(); reject(new Error("claude timed out after 4 minutes")); }, 240_000);
+    const timer = setTimeout(() => { p.kill(); reject(new Error("claude timed out after 6 minutes")); }, 360_000);
     p.stdout.on("data", (d) => (out += d));
     p.stderr.on("data", (d) => (err += d));
     p.on("error", (e) => { clearTimeout(timer); reject(new Error(`could not start '${CLAUDE}': ${e.message}`)); });
@@ -192,9 +193,11 @@ async function watch() {
       await call("/api/laptop", { method: "POST" });
       const { data } = await call("/api/nightly?deeper=0");
       const sources = data.sources.filter((s) => !bad.has(s.id));
-      if (sources.length) {
-        const { failed } = await processWork({ sources, deeper: [] });
+      const deeper = data.deeper.filter((d) => !bad.has(d.cardId)); // only branches you tapped Go Deep on
+      if (sources.length || deeper.length) {
+        const { failed } = await processWork({ sources, deeper });
         for (const s of sources) if (failed.includes(s.title)) bad.add(s.id);
+        for (const d of deeper) if (failed.some((f) => f.startsWith("deeper:") && d.prompt.includes(f.slice(7)))) bad.add(d.cardId);
       }
     } catch (e) {
       console.log(`(${e.message})`);

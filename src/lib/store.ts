@@ -104,6 +104,15 @@ export async function getKv(k: string) {
   return (rs.rows[0]?.[0] as string | undefined) ?? null;
 }
 
+export async function kvKeys(prefix: string) {
+  const rs = await (await db()).execute({ sql: `SELECT k FROM kv WHERE k LIKE ? ORDER BY v ASC`, args: [`${prefix}%`] });
+  return rs.rows.map((r) => r[0] as string);
+}
+
+export async function delKv(k: string) {
+  await (await db()).execute({ sql: `DELETE FROM kv WHERE k = ?`, args: [k] });
+}
+
 function rows(rs: ResultSet): Record<string, unknown>[] {
   return rs.rows.map((r) =>
     Object.fromEntries(rs.columns.map((c, i) => [c, r[i]])),

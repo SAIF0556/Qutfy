@@ -5,7 +5,10 @@ import {
   addCards,
   childCards,
   createSource,
+  delKv,
   getCard,
+  kvKeys,
+  setKv,
   getSource,
   queuedSources,
   rootsWithoutChildren,
@@ -182,6 +185,21 @@ export async function learnQueued(id: string, depth: Depth) {
   return { sourceId: id, title: source.title, count: result.ideas.length };
 }
 
+const DEEPER_REQ = "deeper_req:";
+
+/** Claude-only Go Deep: record the request; the laptop watcher builds the branch with Claude Code. */
+export async function requestDeeper(cardId: string): Promise<{ cards: Card[]; pending: boolean }> {
+  const existing = await childCards(cardId);
+  if (existing.length) return { cards: existing, pending: false };
+  const card = await getCard(cardId);
+  if (!card) throw new Error("Card not found.");
+  let level = 0;
+  for (let c: Card | null = card; c?.parentId; c = await getCard(c.parentId)) level++;
+  if (level >= MAX_TREE_DEPTH) throw new Error("This is as deep as the tree goes.");
+  await setKv(DEEPER_REQ + cardId, String(Date.now()));
+  return { cards: [], pending: true };
+}
+
 /** "Go Deep": child cards for one card, generated on first use then kept. */
 export async function goDeeper(cardId: string): Promise<Card[]> {
   const existing = await childCards(cardId);
@@ -230,22 +248,29 @@ export async function nightlyWork(deeperLimit: number) {
   }));
 
   const deeper: unknown[] = [];
-  if (deeperLimit > 0) {
-    const bySource = new Map<string, Awaited<ReturnType<typeof getSource>>>();
-    for (const card of await rootsWithoutChildren(deeperLimit)) {
-      const sid = card.sourceId!;
-      if (!bySource.has(sid)) bySource.set(sid, await getSource(sid));
-      const found = bySource.get(sid);
-      const siblings = (await sourceCards(sid)).filter((c) => c.id !== card.id).map((c) => c.text);
-      const sourceTitle = found?.source.title ?? card.sourceTitle ?? "your notes";
-      deeper.push({
-        cardId: card.id,
-        sourceKind: found?.source.kind ?? null,
-        sourceUrl: found?.source.url ?? null,
-        context: found?.raw ? found.raw.slice(0, 20_000) : null,
-        ...deepenPrompt({ idea: card.text, sourceTitle, siblings }),
-      });
-    }
+  const requested: Card[] = [];
+  for (const key of await kvKeys(DEEPER_REQ)) {
+    const card = await getCard(key.slice(DEEPER_REQ.length));
+    if (!card || (await childCards(card.id)).length) await delKv(key);
+    else requested.push(card);
+  }
+  const wanted = [...requested];
+  if (deeperLimit > 0)
+    for (const c of await rootsWithoutChildren(deeperLimit)) if (!wanted.some((w) => w.id === c.id)) wanted.push(c);
+  const bySource = new Map<string, Awaited<ReturnType<typeof getSource>>>();
+  for (const card of wanted) {
+    const sid = card.sourceId;
+    if (sid && !bySource.has(sid)) bySource.set(sid, await getSource(sid));
+    const found = sid ? bySource.get(sid) : null;
+    const siblings = sid ? (await sourceCards(sid)).filter((c) => c.id !== card.id).map((c) => c.text) : [];
+    const sourceTitle = found?.source.title ?? card.sourceTitle ?? "your notes";
+    deeper.push({
+      cardId: card.id,
+      sourceKind: found?.source.kind ?? null,
+      sourceUrl: found?.source.url ?? null,
+      context: found?.raw ? found.raw.slice(0, 20_000) : null,
+      ...deepenPrompt({ idea: card.text, sourceTitle, siblings }),
+    });
   }
   return { sources, deeper };
 }
@@ -268,5 +293,6 @@ export async function importDeeper(cardId: string, raw: string) {
   if (!card) throw new Error("Card not found.");
   const result = parseIdeas(raw);
   await addCards(result.ideas, { sourceId: card.sourceId, collectionId: card.collectionId, parentId: cardId });
+  await delKv(DEEPER_REQ + cardId);
   return { count: result.ideas.length };
 }

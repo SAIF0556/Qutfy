@@ -61,7 +61,25 @@ export default function Learn({ sourceId, onExit }: { sourceId: string; onExit: 
     if (!children.length) {
       setBusy(true);
       try {
-        const d = await api<{ cards: Card[] }>(`/api/cards/${card.id}/deeper`, { method: "POST" });
+        let d = await api<{ cards: Card[]; pending: boolean }>(`/api/cards/${card.id}/deeper`, { method: "POST" });
+        if (d.pending) {
+          // Claude Code on the laptop writes the branch; wait for it while the laptop is on.
+          const laptop = await api<{ laptop: boolean }>("/api/laptop").then((x) => x.laptop, () => false);
+          if (!laptop) {
+            setErr("Your laptop is off. Go Deep is requested - Claude will build it next time `npm run watch` runs, then it opens instantly.");
+            setBusy(false);
+            return;
+          }
+          for (let tries = 0; !d.cards.length && tries < 140; tries++) {
+            await new Promise((r) => setTimeout(r, 3000));
+            d = { ...d, cards: (await api<{ cards: Card[] }>(`/api/cards/${card.id}/children`).catch(() => ({ cards: [] as Card[] }))).cards };
+          }
+          if (!d.cards.length) {
+            setErr("Still being written - try Go Deep again in a minute.");
+            setBusy(false);
+            return;
+          }
+        }
         children = d.cards;
         setCards((cs) => [...cs, ...d.cards]);
       } catch (e) {

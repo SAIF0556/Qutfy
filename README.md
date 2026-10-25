@@ -4,6 +4,17 @@ A personal, Deepstash-style app: paste an article, YouTube link, PDF or text and
 distills it into idea cards. Cards live in your stash (tags, collections, search, stars) and
 resurface daily with spaced repetition. Installable on your phone as a PWA.
 
+## How learning works
+
+- **Depth:** pick Quick (3-5 ideas), Standard (6-10), Deep (12-20) or Auto per capture. Auto lets the
+  model choose from how dense the content is, not how long it is.
+- **Gallery:** every captured video, article or PDF is saved with its progress. "Save for later" parks
+  a link without using the LLM; pick a depth and start whenever you like. Resume picks up where you left off.
+- **Go Deep:** on any card, tap Go Deep to branch into 3-6 more detailed cards (up to 3 levels). Return
+  to the main path any time; the Map shows the whole tree.
+- **Clipboard:** tapping the capture box pastes a copied link automatically (needs HTTPS or localhost
+  and clipboard permission).
+
 ## Run locally
 
 ```bash

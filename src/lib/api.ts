@@ -1,4 +1,4 @@
-import type { Card, Collection } from "./store";
+import type { Card, Collection, Depth, Source } from "./store";
 
 export class Unauthorized extends Error {}
 
@@ -16,4 +16,4 @@ export const send = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export type { Card, Collection };
+export type { Card, Collection, Depth, Source };

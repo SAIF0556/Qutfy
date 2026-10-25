@@ -1,3 +1,5 @@
+import type { Depth } from "./store";
+
 export type LlmInput =
   | { kind: "text"; title?: string; text: string }
   | { kind: "youtube"; url: string }
@@ -8,18 +10,69 @@ export type LlmResult = {
   ideas: { text: string; tags: string[] }[];
 };
 
-const INSTRUCTIONS = `You distill content into a personal knowledge stash.
-Extract 5 to 10 standalone "idea cards" from the content. Each card is 1-3 sentences,
-self-contained (understandable without the source), concrete and insightful - no filler,
-no "the author says". Add 1-3 short lowercase topic tags per card.
+export const DEPTHS: Depth[] = ["quick", "standard", "deep", "auto"];
+
+const BASE = `You distill content into a personal knowledge stash of "idea cards".
+Each card is 1-3 sentences, self-contained (understandable without the source), concrete and
+insightful - no filler, no "the author says". Add 1-3 short lowercase topic tags per card.
+Order the cards as a learning path: foundations first, then build on them.
 Also return a short, clear title for the content.
 Respond with JSON only: {"title": string, "ideas": [{"text": string, "tags": string[]}]}`;
 
-export async function extractIdeas(input: LlmInput): Promise<LlmResult> {
+const COUNT: Record<Depth, string> = {
+  quick: "Extract only the 3 to 5 most important takeaways. Skip detail and examples.",
+  standard: "Extract 6 to 10 cards covering the main ideas with the key supporting points.",
+  deep: "Extract 12 to 20 cards: main ideas plus mechanisms, evidence, examples, caveats and nuance. Do not pad - every card must add something new.",
+  auto: `Choose the number of cards yourself, between 3 and 25, from how much real substance there is.
+Judge by conceptual density, NOT by length: a short but dense piece can deserve many cards,
+while a long, repetitive or padded one deserves few.`,
+};
+
+export function extractIdeas(input: LlmInput, depth: Depth = "standard") {
+  return run({
+    system: `${BASE}\n\n${COUNT[depth] ?? COUNT.standard}`,
+    input,
+    prompt: "Distill the content above into idea cards.",
+    depth,
+  });
+}
+
+/** Expand one idea into 3-6 more detailed child cards ("Go Deep"). */
+export function deepenIdea(a: {
+  idea: string;
+  sourceTitle: string;
+  context: LlmInput | null;
+  siblings: string[];
+}) {
+  return run({
+    system: `${BASE}
+
+You are going DEEPER on one idea. Return 3 to 6 cards that explain it in more detail: the mechanism
+or reasoning behind it, concrete examples, evidence, edge cases, and how to apply it. Use the source
+if provided; otherwise use well-established knowledge and stay accurate. Do not repeat the idea or
+its sibling ideas. Use the idea's topic as the title.`,
+    input: a.context ?? undefined,
+    prompt: `Source: "${a.sourceTitle}"\nIdea to go deeper on: "${a.idea}"\nOther ideas already covered (do not repeat): ${
+      a.siblings.slice(0, 15).join(" | ") || "none"
+    }`,
+    depth: "deep",
+    deeper: true,
+  });
+}
+
+type Task = {
+  system: string;
+  input?: LlmInput;
+  prompt: string;
+  depth: Depth;
+  deeper?: boolean;
+};
+
+async function run(t: Task): Promise<LlmResult> {
   const provider = process.env.LLM_PROVIDER || "gemini";
-  if (provider === "mock") return mock(input);
-  if (provider === "openai") return openaiCompatible(input);
-  return gemini(input);
+  if (provider === "mock") return mock(t);
+  if (provider === "openai") return openaiCompatible(t);
+  return gemini(t);
 }
 
 function clean(raw: string): LlmResult {
@@ -34,17 +87,19 @@ function clean(raw: string): LlmResult {
   return { title: String(json.title || "Untitled"), ideas };
 }
 
-async function gemini(input: LlmInput): Promise<LlmResult> {
+async function gemini(t: Task): Promise<LlmResult> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set. Get a free key at aistudio.google.com/apikey.");
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
   const parts: unknown[] = [];
-  if (input.kind === "youtube") parts.push({ fileData: { fileUri: input.url } });
-  else if (input.kind === "pdf")
+  const input = t.input;
+  if (input?.kind === "youtube") parts.push({ fileData: { fileUri: input.url } });
+  else if (input?.kind === "pdf")
     parts.push({ inlineData: { mimeType: "application/pdf", data: input.base64 } });
-  else parts.push({ text: `${input.title ? `Title: ${input.title}\n\n` : ""}${input.text}` });
-  parts.push({ text: "Distill the content above into idea cards." });
+  else if (input)
+    parts.push({ text: `${input.title ? `Title: ${input.title}\n\n` : ""}${input.text}` });
+  parts.push({ text: t.prompt });
 
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -52,7 +107,7 @@ async function gemini(input: LlmInput): Promise<LlmResult> {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
+        systemInstruction: { parts: [{ text: t.system }] },
         contents: [{ role: "user", parts }],
         generationConfig: {
           responseMimeType: "application/json",
@@ -87,12 +142,13 @@ async function gemini(input: LlmInput): Promise<LlmResult> {
   return clean(text);
 }
 
-async function openaiCompatible(input: LlmInput): Promise<LlmResult> {
-  if (input.kind !== "text")
+async function openaiCompatible(t: Task): Promise<LlmResult> {
+  if (t.input && t.input.kind !== "text")
     throw new Error("This provider only supports text/articles. Use LLM_PROVIDER=gemini for YouTube and PDFs.");
   const key = process.env.LLM_API_KEY;
   if (!key) throw new Error("LLM_API_KEY is not set.");
   const base = (process.env.LLM_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, "");
+  const content = `${t.input?.kind === "text" ? t.input.text.slice(0, 24_000) + "\n\n" : ""}${t.prompt}`;
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
@@ -100,8 +156,8 @@ async function openaiCompatible(input: LlmInput): Promise<LlmResult> {
       model: process.env.LLM_MODEL || "llama-3.3-70b-versatile",
       response_format: { type: "json_object" },
       messages: [
-        { role: "system", content: INSTRUCTIONS },
-        { role: "user", content: input.text.slice(0, 24_000) },
+        { role: "system", content: t.system },
+        { role: "user", content },
       ],
     }),
   });
@@ -111,13 +167,23 @@ async function openaiCompatible(input: LlmInput): Promise<LlmResult> {
   return clean(data?.choices?.[0]?.message?.content ?? "");
 }
 
-function mock(input: LlmInput): LlmResult {
-  if (input.kind !== "text") return { title: "Mock source", ideas: [{ text: "Mock idea from a non-text source.", tags: ["mock"] }] };
-  const sentences = input.text
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 40);
-  const ideas = sentences.slice(0, 6).map((text) => ({ text, tags: ["mock"] }));
-  if (!ideas.length) throw new Error("Not enough text to extract ideas from.");
-  return { title: input.title || "Mock title", ideas };
+// Offline stand-in used for testing without a key.
+function mock(t: Task): LlmResult {
+  if (t.deeper) {
+    const idea = /Idea to go deeper on: "(.*)"/.exec(t.prompt)?.[1] ?? "idea";
+    return {
+      title: "Deeper",
+      ideas: ["mechanism", "example", "caveat"].map((k) => ({
+        text: `Deeper (${k}) on: ${idea.slice(0, 80)}`,
+        tags: ["mock", "deeper"],
+      })),
+    };
+  }
+  const text = t.input?.kind === "text" ? t.input.text : "";
+  const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length > 40);
+  const n = { quick: 2, standard: 4, deep: 8, auto: Math.min(10, Math.ceil(sentences.length / 2)) }[t.depth];
+  const ideas = (sentences.length ? sentences : ["Mock idea from a non-text source, long enough."])
+    .slice(0, n)
+    .map((s) => ({ text: s, tags: ["mock"] }));
+  return { title: (t.input?.kind === "text" && t.input.title) || "Mock title", ideas };
 }

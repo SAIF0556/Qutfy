@@ -13,6 +13,25 @@ export type Card = {
   sourceId: string | null;
   sourceTitle: string | null;
   sourceUrl: string | null;
+  parentId: string | null;
+  learned: boolean;
+};
+
+export type Depth = "quick" | "standard" | "deep" | "auto";
+
+export type Source = {
+  id: string;
+  url: string | null;
+  title: string;
+  kind: string;
+  status: "queued" | "ready";
+  depth: Depth | null;
+  resumeIndex: number;
+  createdAt: number;
+  lastOpened: number | null;
+  total: number;
+  learned: number;
+  deep: number;
 };
 
 export type Collection = { id: string; name: string; count: number };
@@ -43,7 +62,29 @@ function open(): Promise<Client> {
       ],
       "write",
     )
-    .then(() => client);
+    .then(async () => {
+      await ensureColumn(client, "sources", "status", "status TEXT NOT NULL DEFAULT 'ready'");
+      await ensureColumn(client, "sources", "depth", "depth TEXT");
+      await ensureColumn(client, "sources", "raw", "raw TEXT");
+      await ensureColumn(client, "sources", "resume_index", "resume_index INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(client, "sources", "last_opened", "last_opened INTEGER");
+      await ensureColumn(client, "cards", "parent_id", "parent_id TEXT");
+      await ensureColumn(client, "cards", "learned", "learned INTEGER NOT NULL DEFAULT 0");
+      await client.batch(
+        [
+          `CREATE INDEX IF NOT EXISTS cards_source ON cards(source_id)`,
+          `CREATE INDEX IF NOT EXISTS cards_parent ON cards(parent_id)`,
+        ],
+        "write",
+      );
+      return client;
+    });
+}
+
+async function ensureColumn(client: Client, table: string, col: string, ddl: string) {
+  const info = await client.execute(`PRAGMA table_info(${table})`);
+  if (!info.rows.some((r) => r[1] === col))
+    await client.execute(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
 }
 
 export function db(): Promise<Client> {
@@ -69,6 +110,8 @@ function toCard(r: Record<string, unknown>): Card {
     sourceId: (r.source_id as string) ?? null,
     sourceTitle: (r.source_title as string) ?? null,
     sourceUrl: (r.source_url as string) ?? null,
+    parentId: (r.parent_id as string) ?? null,
+    learned: Number(r.learned) === 1,
   };
 }
 
@@ -87,18 +130,128 @@ export async function createSource(s: {
   url: string | null;
   title: string;
   kind: string;
+  status?: "queued" | "ready";
+  depth?: Depth | null;
+  raw?: string | null;
 }) {
   const id = crypto.randomUUID();
   await (await db()).execute({
-    sql: `INSERT INTO sources (id, url, title, kind, created_at) VALUES (?, ?, ?, ?, ?)`,
-    args: [id, s.url, s.title, s.kind, Date.now()],
+    sql: `INSERT INTO sources (id, url, title, kind, created_at, status, depth, raw)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [id, s.url, s.title, s.kind, Date.now(), s.status ?? "ready", s.depth ?? null, s.raw ?? null],
   });
   return id;
 }
 
+function toSource(r: Record<string, unknown>): Source {
+  return {
+    id: r.id as string,
+    url: (r.url as string) ?? null,
+    title: r.title as string,
+    kind: r.kind as string,
+    status: r.status === "queued" ? "queued" : "ready",
+    depth: (r.depth as Depth) ?? null,
+    resumeIndex: Number(r.resume_index ?? 0),
+    createdAt: Number(r.created_at),
+    lastOpened: r.last_opened == null ? null : Number(r.last_opened),
+    total: Number(r.total ?? 0),
+    learned: Number(r.learned ?? 0),
+    deep: Number(r.deep ?? 0),
+  };
+}
+
+const SOURCE_SELECT = `SELECT s.*,
+  (SELECT COUNT(*) FROM cards c WHERE c.source_id = s.id AND c.parent_id IS NULL) AS total,
+  (SELECT COUNT(*) FROM cards c WHERE c.source_id = s.id AND c.parent_id IS NULL AND c.learned = 1) AS learned,
+  (SELECT COUNT(*) FROM cards c WHERE c.source_id = s.id AND c.parent_id IS NOT NULL) AS deep
+  FROM sources s`;
+
+export async function listSources() {
+  const rs = await (await db()).execute(
+    `${SOURCE_SELECT} ORDER BY COALESCE(s.last_opened, s.created_at) DESC`,
+  );
+  return rows(rs).map(toSource);
+}
+
+export async function getSource(id: string) {
+  const rs = await (await db()).execute({ sql: `${SOURCE_SELECT} WHERE s.id = ?`, args: [id] });
+  const r = rows(rs)[0];
+  return r ? { source: toSource(r), raw: (r.raw as string) ?? null } : null;
+}
+
+export async function updateSource(
+  id: string,
+  p: {
+    resumeIndex?: number;
+    opened?: boolean;
+    status?: "queued" | "ready";
+    depth?: Depth;
+    title?: string;
+  },
+) {
+  const sets: string[] = [];
+  const args: (string | number)[] = [];
+  if (typeof p.resumeIndex === "number") {
+    sets.push("resume_index = ?");
+    args.push(Math.max(0, Math.floor(p.resumeIndex)));
+  }
+  if (p.opened) {
+    sets.push("last_opened = ?");
+    args.push(Date.now());
+  }
+  if (p.status) {
+    sets.push("status = ?");
+    args.push(p.status);
+  }
+  if (p.depth) {
+    sets.push("depth = ?");
+    args.push(p.depth);
+  }
+  if (p.title) {
+    sets.push("title = ?");
+    args.push(p.title);
+  }
+  if (!sets.length) return;
+  args.push(id);
+  await (await db()).execute({ sql: `UPDATE sources SET ${sets.join(", ")} WHERE id = ?`, args });
+}
+
+export async function deleteSource(id: string) {
+  const client = await db();
+  await client.batch(
+    [
+      { sql: `DELETE FROM cards WHERE source_id = ?`, args: [id] },
+      { sql: `DELETE FROM sources WHERE id = ?`, args: [id] },
+    ],
+    "write",
+  );
+}
+
+export async function sourceCards(sourceId: string) {
+  const rs = await (await db()).execute({
+    sql: `${CARD_SELECT} WHERE c.source_id = ? ORDER BY c.created_at ASC`,
+    args: [sourceId],
+  });
+  return rows(rs).map(toCard);
+}
+
+export async function getCard(id: string) {
+  const rs = await (await db()).execute({ sql: `${CARD_SELECT} WHERE c.id = ?`, args: [id] });
+  const r = rows(rs)[0];
+  return r ? toCard(r) : null;
+}
+
+export async function childCards(parentId: string) {
+  const rs = await (await db()).execute({
+    sql: `${CARD_SELECT} WHERE c.parent_id = ? ORDER BY c.created_at ASC`,
+    args: [parentId],
+  });
+  return rows(rs).map(toCard);
+}
+
 export async function addCards(
   items: { text: string; tags?: string[] }[],
-  opts: { sourceId?: string | null; collectionId?: string | null } = {},
+  opts: { sourceId?: string | null; collectionId?: string | null; parentId?: string | null } = {},
 ) {
   const now = Date.now();
   const ids: string[] = [];
@@ -106,8 +259,8 @@ export async function addCards(
     const id = crypto.randomUUID();
     ids.push(id);
     return {
-      sql: `INSERT INTO cards (id, text, tags, due_at, created_at, collection_id, source_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO cards (id, text, tags, due_at, created_at, collection_id, source_id, parent_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id,
         it.text.trim(),
@@ -116,6 +269,7 @@ export async function addCards(
         now + i, // keeps original order when sorting by created_at
         opts.collectionId ?? null,
         opts.sourceId ?? null,
+        opts.parentId ?? null,
       ],
     };
   });
@@ -191,6 +345,7 @@ export async function updateCard(
     tags?: string[];
     starred?: boolean;
     collectionId?: string | null;
+    learned?: boolean;
   },
 ) {
   const sets: string[] = [];
@@ -207,6 +362,10 @@ export async function updateCard(
     sets.push("starred = ?");
     args.push(p.starred ? 1 : 0);
   }
+  if (typeof p.learned === "boolean") {
+    sets.push("learned = ?");
+    args.push(p.learned ? 1 : 0);
+  }
   if (p.collectionId !== undefined) {
     sets.push("collection_id = ?");
     args.push(p.collectionId);
@@ -220,7 +379,13 @@ export async function updateCard(
 }
 
 export async function deleteCard(id: string) {
-  await (await db()).execute({ sql: `DELETE FROM cards WHERE id = ?`, args: [id] });
+  await (await db()).execute({
+    sql: `WITH RECURSIVE tree(id) AS (
+            SELECT id FROM cards WHERE id = ?
+            UNION ALL SELECT c.id FROM cards c JOIN tree t ON c.parent_id = t.id)
+          DELETE FROM cards WHERE id IN (SELECT id FROM tree)`,
+    args: [id],
+  });
 }
 
 export async function listCollections(): Promise<Collection[]> {

@@ -1,10 +1,21 @@
 import { parseHTML } from "linkedom";
 import { Readability } from "@mozilla/readability";
-import { extractIdeas, type LlmInput } from "./llm";
-import { addCards, createSource } from "./store";
+import { deepenIdea, extractIdeas, type LlmInput } from "./llm";
+import {
+  addCards,
+  childCards,
+  createSource,
+  getCard,
+  getSource,
+  sourceCards,
+  updateSource,
+  type Card,
+  type Depth,
+} from "./store";
 
 const MAX_CHARS = 60_000;
 const MAX_PDF_BYTES = 15 * 1024 * 1024;
+const MAX_TREE_DEPTH = 3;
 const YT = /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?|shorts\/|live\/)|youtu\.be\/)/i;
 
 export type CaptureArgs = {
@@ -12,6 +23,18 @@ export type CaptureArgs = {
   text?: string;
   file?: { name: string; bytes: Buffer };
   collectionId?: string | null;
+  depth?: Depth;
+  /** Save to the gallery without calling the LLM yet. */
+  deferred?: boolean;
+};
+
+type Prepared = {
+  input: LlmInput;
+  kind: string;
+  url: string | null;
+  title: string;
+  /** Text worth keeping so we can "go deeper" later without refetching. */
+  raw: string | null;
 };
 
 function assertPublicUrl(raw: string) {
@@ -32,7 +55,7 @@ function assertPublicUrl(raw: string) {
   return u;
 }
 
-async function fetchPage(url: string): Promise<LlmInput & { sourceTitle: string }> {
+async function fetchPage(url: string): Promise<Prepared> {
   const u = assertPublicUrl(url);
   const res = await fetch(u, {
     headers: { "user-agent": "Mozilla/5.0 (compatible; IdeaNest/1.0)", accept: "text/html,application/pdf,*/*" },
@@ -45,7 +68,7 @@ async function fetchPage(url: string): Promise<LlmInput & { sourceTitle: string 
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > MAX_PDF_BYTES) throw new Error("PDF is larger than 15 MB.");
     const title = decodeURIComponent(u.pathname.split("/").pop() || "PDF");
-    return { kind: "pdf", base64: buf.toString("base64"), title, sourceTitle: title };
+    return { input: { kind: "pdf", base64: buf.toString("base64"), title }, kind: "pdf", url, title, raw: null };
   }
   const html = await res.text();
   const { document } = parseHTML(html);
@@ -54,45 +77,126 @@ async function fetchPage(url: string): Promise<LlmInput & { sourceTitle: string 
   if (text.length < 200)
     throw new Error("Couldn't extract readable text from that page (it may need JavaScript or a login).");
   const title = article?.title || u.hostname;
-  return { kind: "text", title, text: text.slice(0, MAX_CHARS), sourceTitle: title };
+  const body = text.slice(0, MAX_CHARS);
+  return { input: { kind: "text", title, text: body }, kind: "article", url, title, raw: body };
 }
 
-export async function capture(args: CaptureArgs) {
-  let input: LlmInput;
-  let kind: string;
-  let sourceUrl: string | null = null;
-  let fallbackTitle = "Untitled";
+async function youtubeTitle(url: string) {
+  try {
+    const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (r.ok) return ((await r.json()).title as string) || "YouTube video";
+  } catch {}
+  return "YouTube video";
+}
 
+async function prepare(args: CaptureArgs): Promise<Prepared> {
   if (args.file) {
     if (args.file.bytes.length > MAX_PDF_BYTES) throw new Error("File is larger than 15 MB.");
     if (!/\.pdf$/i.test(args.file.name)) throw new Error("Only PDF uploads are supported.");
-    input = { kind: "pdf", base64: args.file.bytes.toString("base64"), title: args.file.name };
-    kind = "pdf";
-    fallbackTitle = args.file.name;
-  } else if (args.url?.trim()) {
-    const url = args.url.trim();
-    sourceUrl = url;
-    if (YT.test(url)) {
-      input = { kind: "youtube", url };
-      kind = "youtube";
-      fallbackTitle = "YouTube video";
-    } else {
-      const page = await fetchPage(url);
-      input = page;
-      kind = page.kind === "pdf" ? "pdf" : "article";
-      fallbackTitle = page.sourceTitle;
-    }
-  } else if (args.text?.trim()) {
-    input = { kind: "text", text: args.text.trim().slice(0, MAX_CHARS) };
-    kind = "text";
-    fallbackTitle = "Pasted text";
-  } else {
-    throw new Error("Provide a URL, some text, or a PDF.");
+    return {
+      input: { kind: "pdf", base64: args.file.bytes.toString("base64"), title: args.file.name },
+      kind: "pdf",
+      url: null,
+      title: args.file.name,
+      raw: null,
+    };
+  }
+  const url = args.url?.trim();
+  if (url) {
+    if (YT.test(url))
+      return { input: { kind: "youtube", url }, kind: "youtube", url, title: await youtubeTitle(url), raw: null };
+    return fetchPage(url);
+  }
+  const text = args.text?.trim();
+  if (text) {
+    const body = text.slice(0, MAX_CHARS);
+    return {
+      input: { kind: "text", text: body },
+      kind: "text",
+      url: null,
+      title: body.split(/\n/)[0].slice(0, 60) || "Pasted text",
+      raw: body,
+    };
+  }
+  throw new Error("Provide a URL, some text, or a PDF.");
+}
+
+export async function capture(args: CaptureArgs) {
+  const depth = args.depth ?? "standard";
+  if (args.deferred && args.file)
+    throw new Error("PDF uploads are processed right away - they can't be saved for later.");
+  const p = await prepare(args);
+
+  if (args.deferred) {
+    const sourceId = await createSource({
+      url: p.url,
+      title: p.title,
+      kind: p.kind,
+      status: "queued",
+      depth,
+      raw: p.raw,
+    });
+    return { sourceId, title: p.title, count: 0, status: "queued" as const };
   }
 
-  const result = await extractIdeas(input);
-  const title = result.title && result.title !== "Untitled" ? result.title : fallbackTitle;
-  const sourceId = await createSource({ url: sourceUrl, title, kind });
+  const result = await extractIdeas(p.input, depth);
+  const title = result.title && result.title !== "Untitled" ? result.title : p.title;
+  const sourceId = await createSource({ url: p.url, title, kind: p.kind, depth, raw: p.raw });
   const ids = await addCards(result.ideas, { sourceId, collectionId: args.collectionId });
-  return { sourceId, title, count: ids.length };
+  return { sourceId, title, count: ids.length, status: "ready" as const };
+}
+
+/** Process a source that was saved to the gallery for later. */
+export async function learnQueued(id: string, depth: Depth) {
+  const found = await getSource(id);
+  if (!found) throw new Error("Source not found.");
+  const { source, raw } = found;
+  if (source.status !== "queued") return { sourceId: id, title: source.title, count: source.total };
+
+  let input: LlmInput;
+  if (source.kind === "youtube" && source.url) input = { kind: "youtube", url: source.url };
+  else if (raw) input = { kind: "text", title: source.title, text: raw };
+  else if (source.url) input = (await fetchPage(source.url)).input;
+  else throw new Error("Nothing to learn from - the original content wasn't kept.");
+
+  const result = await extractIdeas(input, depth);
+  await addCards(result.ideas, { sourceId: id });
+  await updateSource(id, { status: "ready", depth, opened: true });
+  return { sourceId: id, title: source.title, count: result.ideas.length };
+}
+
+/** "Go Deep": child cards for one card, generated on first use then kept. */
+export async function goDeeper(cardId: string): Promise<Card[]> {
+  const existing = await childCards(cardId);
+  if (existing.length) return existing;
+
+  const card = await getCard(cardId);
+  if (!card) throw new Error("Card not found.");
+  let level = 0;
+  for (let c: Card | null = card; c?.parentId; c = await getCard(c.parentId)) level++;
+  if (level >= MAX_TREE_DEPTH) throw new Error("This is as deep as the tree goes.");
+
+  let context: LlmInput | null = null;
+  let sourceTitle = card.sourceTitle ?? "your notes";
+  let siblings: string[] = [];
+  if (card.sourceId) {
+    const found = await getSource(card.sourceId);
+    if (found) {
+      const { source, raw } = found;
+      sourceTitle = source.title;
+      if (source.kind === "youtube" && source.url) context = { kind: "youtube", url: source.url };
+      else if (raw) context = { kind: "text", title: source.title, text: raw };
+    }
+    siblings = (await sourceCards(card.sourceId)).filter((c) => c.id !== cardId).map((c) => c.text);
+  }
+
+  const result = await deepenIdea({ idea: card.text, sourceTitle, context, siblings });
+  const ids = await addCards(result.ideas, {
+    sourceId: card.sourceId,
+    collectionId: card.collectionId,
+    parentId: cardId,
+  });
+  return (await childCards(cardId)).filter((c) => ids.includes(c.id));
 }

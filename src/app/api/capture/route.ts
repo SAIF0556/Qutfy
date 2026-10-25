@@ -1,7 +1,11 @@
 import { capture } from "@/lib/capture";
+import { DEPTHS } from "@/lib/llm";
 import { fail, isAuthed, unauthorized } from "@/lib/auth";
+import type { Depth } from "@/lib/store";
 
 export const maxDuration = 60;
+
+const depthOf = (v: unknown): Depth => (DEPTHS.includes(v as Depth) ? (v as Depth) : "standard");
 
 export async function POST(req: Request) {
   if (!isAuthed(req)) return unauthorized();
@@ -10,14 +14,25 @@ export async function POST(req: Request) {
     if (type.includes("multipart/form-data")) {
       const form = await req.formData();
       const f = form.get("file");
-      const collectionId = (form.get("collectionId") as string) || null;
       if (!(f instanceof File)) return fail(new Error("No file uploaded."), 400);
       const bytes = Buffer.from(await f.arrayBuffer());
-      return Response.json(await capture({ file: { name: f.name, bytes }, collectionId }));
+      return Response.json(
+        await capture({
+          file: { name: f.name, bytes },
+          collectionId: (form.get("collectionId") as string) || null,
+          depth: depthOf(form.get("depth")),
+        }),
+      );
     }
-    const body = await req.json();
+    const b = await req.json();
     return Response.json(
-      await capture({ url: body.url, text: body.text, collectionId: body.collectionId || null }),
+      await capture({
+        url: b.url,
+        text: b.text,
+        collectionId: b.collectionId || null,
+        depth: depthOf(b.depth),
+        deferred: !!b.deferred,
+      }),
     );
   } catch (e) {
     return fail(e, 422);

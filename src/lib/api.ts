@@ -9,11 +9,22 @@ export class Offline extends Error {
   }
 }
 
+/** navigator.onLine can lie, so "offline" means our own server really can't be reached. */
+export async function reachable(): Promise<boolean> {
+  try {
+    await fetch("/api/session", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, init);
   } catch {
+    if (await reachable()) throw new Error("The connection dropped while this was running. Try again, or tap Save for later.");
     throw new Offline();
   }
   const data = await res.json().catch(() => ({}));

@@ -83,6 +83,15 @@ async function fetchPage(url: string): Promise<Prepared> {
   return { input: { kind: "text", title, text: body }, kind: "article", url, title, raw: body };
 }
 
+async function pdfToText(bytes: Buffer) {
+  const { extractText, getDocumentProxy } = await import("unpdf");
+  const pdf = await getDocumentProxy(new Uint8Array(bytes));
+  const { text } = await extractText(pdf, { mergePages: true });
+  const body = text.trim().slice(0, MAX_CHARS);
+  if (body.length < 100) throw new Error("Couldn't read text from that PDF (it may be a scan).");
+  return body;
+}
+
 async function youtubeTitle(url: string) {
   try {
     const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
@@ -93,16 +102,18 @@ async function youtubeTitle(url: string) {
   return "YouTube video";
 }
 
-async function prepare(args: CaptureArgs): Promise<Prepared> {
+async function prepare(args: CaptureArgs, keepText = false): Promise<Prepared> {
   if (args.file) {
     if (args.file.bytes.length > MAX_PDF_BYTES) throw new Error("File is larger than 15 MB.");
     if (!/\.pdf$/i.test(args.file.name)) throw new Error("Only PDF uploads are supported.");
+    // Saved-for-later PDFs keep their extracted text, since the laptop can't re-download an upload.
+    const raw = keepText ? await pdfToText(args.file.bytes) : null;
     return {
       input: { kind: "pdf", base64: args.file.bytes.toString("base64"), title: args.file.name },
       kind: "pdf",
       url: null,
       title: args.file.name,
-      raw: null,
+      raw,
     };
   }
   const url = args.url?.trim();
@@ -127,9 +138,7 @@ async function prepare(args: CaptureArgs): Promise<Prepared> {
 
 export async function capture(args: CaptureArgs) {
   const depth = args.depth ?? "standard";
-  if (args.deferred && args.file)
-    throw new Error("PDF uploads are processed right away - they can't be saved for later.");
-  const p = await prepare(args);
+  const p = await prepare(args, !!args.deferred);
 
   if (args.deferred) {
     const sourceId = await createSource({

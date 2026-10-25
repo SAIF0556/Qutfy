@@ -21,6 +21,7 @@ export async function POST(req: Request) {
           file: { name: f.name, bytes },
           collectionId: (form.get("collectionId") as string) || null,
           depth: depthOf(form.get("depth")),
+          deferred: form.get("deferred") === "1",
         }),
       );
     }

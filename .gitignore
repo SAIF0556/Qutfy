@@ -44,3 +44,5 @@ next-env.d.ts
 /data/
 .env.local
 .env.nightly
+.env.turso
+.env.vercel

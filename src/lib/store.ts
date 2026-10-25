@@ -59,6 +59,7 @@ function open(): Promise<Client> {
           collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
           source_id TEXT REFERENCES sources(id) ON DELETE SET NULL)`,
         `CREATE INDEX IF NOT EXISTS cards_due ON cards(due_at)`,
+        `CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
       ],
       "write",
     )
@@ -89,6 +90,18 @@ async function ensureColumn(client: Client, table: string, col: string, ddl: str
 
 export function db(): Promise<Client> {
   return (g.__db ??= open());
+}
+
+export async function setKv(k: string, v: string) {
+  await (await db()).execute({
+    sql: `INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+    args: [k, v],
+  });
+}
+
+export async function getKv(k: string) {
+  const rs = await (await db()).execute({ sql: `SELECT v FROM kv WHERE k = ?`, args: [k] });
+  return (rs.rows[0]?.[0] as string | undefined) ?? null;
 }
 
 function rows(rs: ResultSet): Record<string, unknown>[] {

@@ -60,15 +60,40 @@ export async function flush() {
   }
 }
 
+let isOnline = true;
+const PROBE = "reachability";
+
+async function probe() {
+  let ok = true;
+  try {
+    await fetch("/api/session", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+  } catch {
+    ok = false;
+  }
+  if (ok !== isOnline) {
+    isOnline = ok;
+    window.dispatchEvent(new Event(PROBE));
+  }
+}
+
 function subscribe(cb: () => void) {
-  for (const ev of ["online", "offline", EVENT]) window.addEventListener(ev, cb);
+  const evs = ["online", "offline", EVENT, PROBE];
+  for (const ev of evs) window.addEventListener(ev, cb);
+  const onNet = () => void probe();
+  window.addEventListener("online", onNet);
+  window.addEventListener("offline", onNet);
+  const t = setInterval(onNet, 20_000);
+  onNet();
   return () => {
-    for (const ev of ["online", "offline", EVENT]) window.removeEventListener(ev, cb);
+    for (const ev of evs) window.removeEventListener(ev, cb);
+    window.removeEventListener("online", onNet);
+    window.removeEventListener("offline", onNet);
+    clearInterval(t);
   };
 }
 
 export function useConnection() {
-  const online = useSyncExternalStore(subscribe, () => navigator.onLine, () => true);
+  const online = useSyncExternalStore(subscribe, () => isOnline, () => true);
   const pending = useSyncExternalStore(subscribe, pendingCount, () => 0);
   return { online, pending };
 }

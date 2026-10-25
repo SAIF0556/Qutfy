@@ -5,6 +5,8 @@
 //
 //   npm run nightly                 process the queue + pre-build up to 40 Go Deep branches
 //   npm run nightly -- --deeper=100 pre-build more branches   (--no-deeper skips them, --dry just lists)
+//   npm run watch                   keep running while the laptop is open: tells the app "laptop is on" and
+//                                   builds anything you tap "Learn now" on within seconds
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +27,7 @@ const MODEL = process.env.NIGHTLY_MODEL || "sonnet";
 const CLAUDE = process.env.CLAUDE_BIN || "claude";
 const args = process.argv.slice(2);
 const DRY = args.includes("--dry");
+const WATCH = args.includes("--watch");
 const deeperArg = args.find((a) => a.startsWith("--deeper"));
 const DEEPER = args.includes("--no-deeper") ? 0 : deeperArg?.includes("=") ? Number(deeperArg.split("=")[1]) : 40;
 const MAX_CHARS = 60_000;
@@ -127,14 +130,7 @@ async function generate(system, input, importPath) {
   }
 }
 
-async function main() {
-  await login();
-  const { data: work } = await call(`/api/nightly?deeper=${DEEPER}`);
-  console.log(`Queue: ${work.sources.length} saved item(s), ${work.deeper.length} Go Deep branch(es) to build. Model: ${MODEL}`);
-  if (DRY) {
-    for (const s of work.sources) console.log(`  [${s.kind}] ${s.title}`);
-    return;
-  }
+async function processWork(work) {
   let ok = 0;
   const failed = [];
 
@@ -169,8 +165,41 @@ async function main() {
     }
   }
 
+  return { ok, failed };
+}
+
+async function main() {
+  await login();
+  if (WATCH) return watch();
+  const { data: work } = await call(`/api/nightly?deeper=${DEEPER}`);
+  console.log(`Queue: ${work.sources.length} saved item(s), ${work.deeper.length} Go Deep branch(es) to build. Model: ${MODEL}`);
+  if (DRY) {
+    for (const s of work.sources) console.log(`  [${s.kind}] ${s.title}`);
+    return;
+  }
+  const { ok, failed } = await processWork(work);
   console.log(`\nDone: ${ok} succeeded, ${failed.length} failed.`);
   if (failed.length) process.exitCode = 1;
+}
+
+async function watch() {
+  console.log(`Watching ${BASE} - the app now shows your laptop as ON. Ctrl+C to stop. Model: ${MODEL}`);
+  const bad = new Set(); // sources that failed this session, so we don't retry them in a loop
+  for (;;) {
+    try {
+      await call("/api/laptop", { method: "POST" });
+      const { data } = await call("/api/nightly?deeper=0");
+      const sources = data.sources.filter((s) => !bad.has(s.id));
+      if (sources.length) {
+        const { failed } = await processWork({ sources, deeper: [] });
+        for (const s of sources) if (failed.includes(s.title)) bad.add(s.id);
+      }
+    } catch (e) {
+      console.log(`(${e.message})`);
+      if (/401|passphrase|Unauthorized/i.test(e.message)) await login().catch(() => {});
+    }
+    await new Promise((r) => setTimeout(r, 15_000));
+  }
 }
 
 main().catch((e) => {

@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// Nightly batch: run on your laptop. Pulls everything you saved "for later" (and Go Deep branches that
+// don't exist yet) from your deployed IdeaNest, writes the cards with Claude Code (`claude -p`, i.e. your
+// Claude plan - no API key), and uploads them. Your phone then has everything ready, even offline.
+//
+//   npm run nightly                 process the queue + pre-build up to 40 Go Deep branches
+//   npm run nightly -- --deeper=100 pre-build more branches   (--no-deeper skips them, --dry just lists)
+import { execFile, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function loadEnvFile(file) {
+  if (!existsSync(file)) return;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m && !line.trim().startsWith("#") && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  }
+}
+loadEnvFile(".env.nightly");
+
+const BASE = (process.env.IDEANEST_URL || "").replace(/\/$/, "");
+const PASS = process.env.IDEANEST_PASSPHRASE ?? "";
+const MODEL = process.env.NIGHTLY_MODEL || "sonnet";
+const CLAUDE = process.env.CLAUDE_BIN || "claude";
+const args = process.argv.slice(2);
+const DRY = args.includes("--dry");
+const deeperArg = args.find((a) => a.startsWith("--deeper"));
+const DEEPER = args.includes("--no-deeper") ? 0 : deeperArg?.includes("=") ? Number(deeperArg.split("=")[1]) : 40;
+const MAX_CHARS = 60_000;
+
+if (!BASE) {
+  console.error("Set IDEANEST_URL (e.g. https://your-app.vercel.app) in .env.nightly or the environment.");
+  process.exit(1);
+}
+
+let cookie = "";
+async function call(path, init = {}) {
+  const res = await fetch(BASE + path, {
+    ...init,
+    headers: { "content-type": "application/json", ...(cookie && { cookie }), ...init.headers },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${path} -> HTTP ${res.status}`);
+  return { data, res };
+}
+
+async function login() {
+  const { res } = await call("/api/login", { method: "POST", body: JSON.stringify({ passphrase: PASS }) });
+  cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+}
+
+function runClaude(system, input) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(CLAUDE, ["-p", "--model", MODEL, "--tools", "", "--no-session-persistence", "--system-prompt", system], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => { p.kill(); reject(new Error("claude timed out after 4 minutes")); }, 240_000);
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    p.on("error", (e) => { clearTimeout(timer); reject(new Error(`could not start '${CLAUDE}': ${e.message}`)); });
+    p.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 && out.trim()) resolve(out);
+      else reject(new Error(`claude exited ${code}: ${(err || out).slice(0, 300)}`));
+    });
+    p.stdin.end(input);
+  });
+}
+
+const run = (cmd, argv) =>
+  new Promise((resolve, reject) =>
+    execFile(cmd, argv, { maxBuffer: 64 * 1024 * 1024, timeout: 180_000 }, (e, stdout) =>
+      e ? reject(e.code === "ENOENT" ? new Error(`'${cmd}' is not installed`) : e) : resolve(stdout),
+    ),
+  );
+
+const transcripts = new Map();
+async function transcript(url) {
+  if (transcripts.has(url)) return transcripts.get(url);
+  const dir = mkdtempSync(join(tmpdir(), "ideanest-"));
+  try {
+    await run("yt-dlp", ["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt", "-o", join(dir, "v"), url]);
+    const file = readdirSync(dir).find((f) => f.endsWith(".vtt"));
+    if (!file) throw new Error("no English captions available for this video");
+    const lines = [];
+    for (const raw of readFileSync(join(dir, file), "utf8").split("\n")) {
+      const l = raw.replace(/<[^>]+>/g, "").trim();
+      if (!l || /^(WEBVTT|Kind:|Language:|NOTE)/.test(l) || /-->/.test(l) || /^\d+$/.test(l)) continue;
+      if (lines[lines.length - 1] !== l) lines.push(l);
+    }
+    const text = lines.join(" ").slice(0, MAX_CHARS);
+    transcripts.set(url, text);
+    return text;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function pdfText(url) {
+  const dir = mkdtempSync(join(tmpdir(), "ideanest-"));
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const file = join(dir, "doc.pdf");
+    (await import("node:fs")).writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    return (await run("pdftotext", ["-layout", file, "-"])).slice(0, MAX_CHARS);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function generate(system, input, importPath) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const raw = await runClaude(system, input);
+      const { data } = await call(importPath, { method: "POST", body: JSON.stringify({ raw }) });
+      return data.count;
+    } catch (e) {
+      if (attempt >= 2 || !/Unexpected|JSON|no ideas|returned/i.test(e.message)) throw e;
+      console.log("   reply wasn't valid JSON, retrying once…");
+    }
+  }
+}
+
+async function main() {
+  await login();
+  const { data: work } = await call(`/api/nightly?deeper=${DEEPER}`);
+  console.log(`Queue: ${work.sources.length} saved item(s), ${work.deeper.length} Go Deep branch(es) to build. Model: ${MODEL}`);
+  if (DRY) {
+    for (const s of work.sources) console.log(`  [${s.kind}] ${s.title}`);
+    return;
+  }
+  let ok = 0;
+  const failed = [];
+
+  for (const s of work.sources) {
+    process.stdout.write(`• ${s.title.slice(0, 70)} (${s.kind})\n`);
+    try {
+      let content = s.text;
+      if (!content && s.kind === "youtube") content = await transcript(s.url);
+      if (!content && s.kind === "pdf" && s.url) content = await pdfText(s.url);
+      if (!content) throw new Error("nothing to read (no saved text)");
+      const n = await generate(s.system, `Title: ${s.title}\n\n${content.slice(0, MAX_CHARS)}\n\n${s.prompt}`, `/api/sources/${s.id}/import`);
+      console.log(`   ✓ ${n} ideas`);
+      ok++;
+    } catch (e) {
+      console.log(`   ✗ ${e.message}`);
+      failed.push(s.title);
+    }
+  }
+
+  for (const d of work.deeper) {
+    const label = d.prompt.match(/Idea to go deeper on: "(.{0,60})/)?.[1] ?? d.cardId;
+    process.stdout.write(`• Go Deep: ${label}…\n`);
+    try {
+      let context = d.context;
+      if (!context && d.sourceKind === "youtube" && d.sourceUrl) context = await transcript(d.sourceUrl).catch(() => null);
+      const n = await generate(d.system, `${context ? `Source text:\n${context.slice(0, 20_000)}\n\n` : ""}${d.prompt}`, `/api/cards/${d.cardId}/import`);
+      console.log(`   ✓ ${n} cards`);
+      ok++;
+    } catch (e) {
+      console.log(`   ✗ ${e.message}`);
+      failed.push(`deeper:${label}`);
+    }
+  }
+
+  console.log(`\nDone: ${ok} succeeded, ${failed.length} failed.`);
+  if (failed.length) process.exitCode = 1;
+}
+
+main().catch((e) => {
+  console.error("nightly failed:", e.message);
+  process.exit(1);
+});

@@ -241,6 +241,23 @@ export async function getCard(id: string) {
   return r ? toCard(r) : null;
 }
 
+/** Sources saved "for later" that still need their cards generated. */
+export async function queuedSources() {
+  const rs = await (await db()).execute(`${SOURCE_SELECT} WHERE s.status = 'queued' ORDER BY s.created_at ASC`);
+  return rows(rs).map((r) => ({ source: toSource(r), raw: (r.raw as string) ?? null }));
+}
+
+/** Main-path cards that have no Go Deep branch yet, newest sources first. */
+export async function rootsWithoutChildren(limit: number) {
+  const rs = await (await db()).execute({
+    sql: `${CARD_SELECT} WHERE c.parent_id IS NULL AND c.source_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM cards k WHERE k.parent_id = c.id)
+          ORDER BY s.created_at DESC, c.created_at ASC LIMIT ?`,
+    args: [limit],
+  });
+  return rows(rs).map(toCard);
+}
+
 export async function childCards(parentId: string) {
   const rs = await (await db()).execute({
     sql: `${CARD_SELECT} WHERE c.parent_id = ? ORDER BY c.created_at ASC`,

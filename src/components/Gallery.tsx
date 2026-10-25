@@ -94,7 +94,7 @@ export default function Gallery({
             )}
             <div className="mt-3 flex items-center justify-between text-sm">
               <span className="text-neutral-500">
-                {s.status === "ready" ? `${s.learned}/${s.total} learned` : s.url ?? ""}
+                {s.status === "ready" ? `${s.learned}/${s.total} learned` : `Queued · ${s.url ?? "pasted text"}`}
               </span>
               {s.status === "queued" ? (
                 <button

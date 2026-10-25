@@ -1,12 +1,14 @@
 import { parseHTML } from "linkedom";
 import { Readability } from "@mozilla/readability";
-import { deepenIdea, extractIdeas, type LlmInput } from "./llm";
+import { deepenIdea, deepenPrompt, extractIdeas, extractPrompt, parseIdeas, type LlmInput } from "./llm";
 import {
   addCards,
   childCards,
   createSource,
   getCard,
   getSource,
+  queuedSources,
+  rootsWithoutChildren,
   sourceCards,
   updateSource,
   type Card,
@@ -199,4 +201,59 @@ export async function goDeeper(cardId: string): Promise<Card[]> {
     parentId: cardId,
   });
   return (await childCards(cardId)).filter((c) => ids.includes(c.id));
+}
+
+// ---- Nightly batch: the laptop script fetches work, runs Claude Code locally, and posts results back ----
+
+/** Everything the nightly script needs: what to process, plus the exact prompts. */
+export async function nightlyWork(deeperLimit: number) {
+  const sources = (await queuedSources()).map(({ source, raw }) => ({
+    id: source.id,
+    kind: source.kind,
+    url: source.url,
+    title: source.title,
+    text: raw,
+    ...extractPrompt(source.depth ?? "standard"),
+  }));
+
+  const deeper: unknown[] = [];
+  if (deeperLimit > 0) {
+    const bySource = new Map<string, Awaited<ReturnType<typeof getSource>>>();
+    for (const card of await rootsWithoutChildren(deeperLimit)) {
+      const sid = card.sourceId!;
+      if (!bySource.has(sid)) bySource.set(sid, await getSource(sid));
+      const found = bySource.get(sid);
+      const siblings = (await sourceCards(sid)).filter((c) => c.id !== card.id).map((c) => c.text);
+      const sourceTitle = found?.source.title ?? card.sourceTitle ?? "your notes";
+      deeper.push({
+        cardId: card.id,
+        sourceKind: found?.source.kind ?? null,
+        sourceUrl: found?.source.url ?? null,
+        context: found?.raw ? found.raw.slice(0, 20_000) : null,
+        ...deepenPrompt({ idea: card.text, sourceTitle, siblings }),
+      });
+    }
+  }
+  return { sources, deeper };
+}
+
+/** Accepts the raw model reply for a queued source and turns it into cards. */
+export async function importSource(id: string, raw: string) {
+  const found = await getSource(id);
+  if (!found) throw new Error("Source not found.");
+  if (found.source.status !== "queued") throw new Error("Source was already processed.");
+  const result = parseIdeas(raw);
+  await addCards(result.ideas, { sourceId: id });
+  await updateSource(id, { status: "ready" });
+  return { count: result.ideas.length };
+}
+
+/** Accepts the raw model reply for a Go Deep branch. */
+export async function importDeeper(cardId: string, raw: string) {
+  if ((await childCards(cardId)).length) throw new Error("This card already has a deeper branch.");
+  const card = await getCard(cardId);
+  if (!card) throw new Error("Card not found.");
+  const result = parseIdeas(raw);
+  await addCards(result.ideas, { sourceId: card.sourceId, collectionId: card.collectionId, parentId: cardId });
+  return { count: result.ideas.length };
 }

@@ -58,6 +58,22 @@ do offline (marking cards learned, review answers, resume position, "Save for la
 phone and synced when you're back online. Capturing with an LLM and generating new Go Deep branches need
 internet. Tip: open the Gallery and Today tabs before you go underground.
 
+## Nightly batch with Claude Code (no API key)
+
+During the day, add things with **Save for later** (links or text; they show as "Queued" in the Gallery). In
+the evening, on your laptop:
+
+```bash
+cp .env.nightly.example .env.nightly   # set IDEANEST_URL (your Vercel URL) and IDEANEST_PASSPHRASE
+npm run nightly                        # writes cards for the queue + pre-builds 40 Go Deep branches
+npm run nightly -- --deeper=100        # more branches   (--no-deeper to skip, --dry to just list)
+```
+
+It uses `claude -p` (your Claude plan) and uploads the cards to the deployed app, so your phone has
+everything ready, including Go Deep branches, which then work offline. Set `NIGHTLY_MODEL=haiku` to go
+lighter on plan limits. For YouTube install `brew install yt-dlp` (needs English captions) and for PDF links
+`brew install poppler`. Check Anthropic's terms for your plan before automating Claude Code.
+
 ## Layout
 
 - `src/lib/store.ts`: libSQL schema and queries (local file or Turso)

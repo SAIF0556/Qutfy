@@ -28,13 +28,31 @@ Judge by conceptual density, NOT by length: a short but dense piece can deserve 
 while a long, repetitive or padded one deserves few.`,
 };
 
-export function extractIdeas(input: LlmInput, depth: Depth = "standard") {
-  return run({
+/** Prompt text for distilling a source. Shared by the live providers and the nightly laptop script. */
+export function extractPrompt(depth: Depth) {
+  return {
     system: `${BASE}\n\n${COUNT[depth] ?? COUNT.standard}`,
-    input,
     prompt: "Distill the content above into idea cards.",
-    depth,
-  });
+  };
+}
+
+/** Prompt text for "Go Deep" on one idea. */
+export function deepenPrompt(a: { idea: string; sourceTitle: string; siblings: string[] }) {
+  return {
+    system: `${BASE}
+
+You are going DEEPER on one idea. Return 3 to 6 cards that explain it in more detail: the mechanism
+or reasoning behind it, concrete examples, evidence, edge cases, and how to apply it. Use the source
+if provided; otherwise use well-established knowledge and stay accurate. Do not repeat the idea or
+its sibling ideas. Use the idea's topic as the title.`,
+    prompt: `Source: "${a.sourceTitle}"\nIdea to go deeper on: "${a.idea}"\nOther ideas already covered (do not repeat): ${
+      a.siblings.slice(0, 15).join(" | ") || "none"
+    }`,
+  };
+}
+
+export function extractIdeas(input: LlmInput, depth: Depth = "standard") {
+  return run({ ...extractPrompt(depth), input, depth });
 }
 
 /** Expand one idea into 3-6 more detailed child cards ("Go Deep"). */
@@ -45,16 +63,8 @@ export function deepenIdea(a: {
   siblings: string[];
 }) {
   return run({
-    system: `${BASE}
-
-You are going DEEPER on one idea. Return 3 to 6 cards that explain it in more detail: the mechanism
-or reasoning behind it, concrete examples, evidence, edge cases, and how to apply it. Use the source
-if provided; otherwise use well-established knowledge and stay accurate. Do not repeat the idea or
-its sibling ideas. Use the idea's topic as the title.`,
+    ...deepenPrompt(a),
     input: a.context ?? undefined,
-    prompt: `Source: "${a.sourceTitle}"\nIdea to go deeper on: "${a.idea}"\nOther ideas already covered (do not repeat): ${
-      a.siblings.slice(0, 15).join(" | ") || "none"
-    }`,
     depth: "deep",
     deeper: true,
   });
@@ -82,8 +92,14 @@ async function run(t: Task): Promise<LlmResult> {
   }
 }
 
+/** Parses a model reply (JSON, possibly fenced) into validated idea cards. */
+export function parseIdeas(raw: string): LlmResult {
+  return clean(raw);
+}
+
 function clean(raw: string): LlmResult {
-  const json = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ""));
+  const body = raw.replace(/^```(?:json)?\s*|\s*```$/g, "");
+  const json = JSON.parse(body.slice(body.indexOf("{"), body.lastIndexOf("}") + 1));
   const ideas = (Array.isArray(json.ideas) ? json.ideas : [])
     .filter((i: { text?: unknown }) => typeof i?.text === "string" && i.text.trim())
     .map((i: { text: string; tags?: unknown }) => ({

@@ -82,9 +82,11 @@ async function transcript(url) {
   if (transcripts.has(url)) return transcripts.get(url);
   const dir = mkdtempSync(join(tmpdir(), "ideanest-"));
   try {
-    await run("yt-dlp", ["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt", "-o", join(dir, "v"), url]);
+    // Only plain English tracks: "en.*" also asks for auto-translations, which YouTube rate-limits (429).
+    let failure = null;
+    await run("yt-dlp", ["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "en,en-orig,en-US,en-GB", "--sub-format", "vtt", "-o", join(dir, "v"), url]).catch((e) => (failure = e));
     const file = readdirSync(dir).find((f) => f.endsWith(".vtt"));
-    if (!file) throw new Error("no English captions available for this video");
+    if (!file) throw new Error(failure ? `yt-dlp: ${String(failure.message).split("\n").find((l) => l.startsWith("ERROR")) ?? failure.message}` : "no English captions available for this video");
     const lines = [];
     for (const raw of readFileSync(join(dir, file), "utf8").split("\n")) {
       const l = raw.replace(/<[^>]+>/g, "").trim();

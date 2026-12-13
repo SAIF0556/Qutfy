@@ -1,4 +1,4 @@
-// IdeaNest service worker: app shell + learned content stay available offline.
+// Qütfy service worker: app shell + learned content stay available offline.
 const V = "v2";
 const SHELL = `shell-${V}`;
 const STATIC = `static-${V}`;

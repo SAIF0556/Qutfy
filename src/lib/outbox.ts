@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 
 type Item = { path: string; method: string; body?: string; tries?: number };
 
-const KEY = "ideanest_outbox";
+const KEY = "qutfy_outbox";
 const EVENT = "outbox";
 
 function read(): Item[] {

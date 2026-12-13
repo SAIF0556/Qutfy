@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Nightly batch: run on your laptop. Pulls everything you saved "for later" (and Go Deep branches that
-// don't exist yet) from your deployed IdeaNest, writes the cards with Claude Code (`claude -p`, i.e. your
+// don't exist yet) from your deployed Qütfy, writes the cards with Claude Code (`claude -p`, i.e. your
 // Claude plan - no API key), and uploads them. Your phone then has everything ready, even offline.
 //
 //   npm run nightly                 process the queue + pre-build up to 40 Go Deep branches
@@ -21,8 +21,8 @@ function loadEnvFile(file) {
 }
 loadEnvFile(".env.nightly");
 
-const BASE = (process.env.IDEANEST_URL || "").replace(/\/$/, "");
-const PASS = process.env.IDEANEST_PASSPHRASE ?? "";
+const BASE = (process.env.QUTFY_URL || "").replace(/\/$/, "");
+const PASS = process.env.QUTFY_PASSPHRASE ?? "";
 const MODEL = process.env.NIGHTLY_MODEL || "claude-opus-5-5";
 const EFFORT = process.env.NIGHTLY_EFFORT || "high";
 const CLAUDE = process.env.CLAUDE_BIN || "claude";
@@ -34,7 +34,7 @@ const DEEPER = args.includes("--no-deeper") ? 0 : deeperArg?.includes("=") ? Num
 const MAX_CHARS = 60_000;
 
 if (!BASE) {
-  console.error("Set IDEANEST_URL (e.g. https://your-app.vercel.app) in .env.nightly or the environment.");
+  console.error("Set QUTFY_URL (e.g. https://your-app.vercel.app) in .env.nightly or the environment.");
   process.exit(1);
 }
 
@@ -84,7 +84,7 @@ const run = (cmd, argv) =>
 const transcripts = new Map();
 async function transcript(url) {
   if (transcripts.has(url)) return transcripts.get(url);
-  const dir = mkdtempSync(join(tmpdir(), "ideanest-"));
+  const dir = mkdtempSync(join(tmpdir(), "qutfy-"));
   try {
     // Only plain English tracks: "en.*" also asks for auto-translations, which YouTube rate-limits (429).
     let failure = null;
@@ -106,7 +106,7 @@ async function transcript(url) {
 }
 
 async function pdfText(url) {
-  const dir = mkdtempSync(join(tmpdir(), "ideanest-"));
+  const dir = mkdtempSync(join(tmpdir(), "qutfy-"));
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

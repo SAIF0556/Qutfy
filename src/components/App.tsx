@@ -53,7 +53,7 @@ export default function App({ initialUrl }: { initialUrl?: string }) {
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
-      <header className="px-4 pt-4 text-xl font-semibold">IdeaNest</header>
+      <header className="px-4 pt-4 text-xl font-semibold">Qütfy</header>
       {(!online || pending > 0) && (
         <p className="mx-4 mt-2 rounded-lg bg-amber-100 px-3 py-1.5 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100">
           {online ? `Syncing ${pending} change${pending > 1 ? "s" : ""}…` : `Offline - your saved ideas still work${pending ? `, ${pending} change${pending > 1 ? "s" : ""} will sync later` : ""}.`}

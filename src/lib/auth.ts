@@ -1,10 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
-export const COOKIE = "ideanest_auth";
+export const COOKIE = "qutfy_auth";
 
 function token() {
   return createHash("sha256")
-    .update(`ideanest:${process.env.APP_PASSPHRASE ?? ""}`)
+    .update(`qutfy:${process.env.APP_PASSPHRASE ?? ""}`)
     .digest("hex");
 }
 
@@ -24,7 +24,7 @@ export function sessionToken() {
 
 export function isAuthed(req: Request) {
   if (!authEnabled()) return true;
-  const m = /(?:^|;\s*)ideanest_auth=([^;]+)/.exec(req.headers.get("cookie") || "");
+  const m = /(?:^|;\s*)qutfy_auth=([^;]+)/.exec(req.headers.get("cookie") || "");
   if (!m) return false;
   const a = Buffer.from(m[1]);
   const b = Buffer.from(token());

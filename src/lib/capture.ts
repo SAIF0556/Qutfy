@@ -66,7 +66,7 @@ function assertPublicUrl(raw: string) {
 async function fetchPage(url: string): Promise<Prepared> {
   const u = assertPublicUrl(url);
   const res = await fetch(u, {
-    headers: { "user-agent": "Mozilla/5.0 (compatible; IdeaNest/1.0)", accept: "text/html,application/pdf,*/*" },
+    headers: { "user-agent": "Mozilla/5.0 (compatible; Qutfy/1.0)", accept: "text/html,application/pdf,*/*" },
     signal: AbortSignal.timeout(20_000),
     redirect: "follow",
   });

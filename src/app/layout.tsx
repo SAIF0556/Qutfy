@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "IdeaNest",
-  description: "Distill anything you read or watch into idea cards you actually remember.",
-  appleWebApp: { capable: true, title: "IdeaNest", statusBarStyle: "default" },
+  title: "Qütfy — Skip the noise",
+  description: "Skip the noise. Curated wisdom, plucked daily.",
+  appleWebApp: { capable: true, title: "Qütfy", statusBarStyle: "default" },
   icons: { apple: "/icon-192.png" },
 };
 

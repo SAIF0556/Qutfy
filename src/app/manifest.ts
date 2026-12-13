@@ -2,9 +2,9 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "IdeaNest",
-    short_name: "IdeaNest",
-    description: "Distill anything you read or watch into idea cards you actually remember.",
+    name: "Qütfy",
+    short_name: "Qütfy",
+    description: "Skip the noise. Curated wisdom, plucked daily.",
     start_url: "/",
     display: "standalone",
     background_color: "#0a0a0a",

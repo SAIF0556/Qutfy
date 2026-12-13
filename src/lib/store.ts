@@ -39,7 +39,7 @@ export type Collection = { id: string; name: string; count: number };
 const g = globalThis as unknown as { __db?: Promise<Client> };
 
 function open(): Promise<Client> {
-  const url = process.env.DATABASE_URL || "file:data/ideanest.db";
+  const url = process.env.DATABASE_URL || "file:data/qutfy.db";
   if (url.startsWith("file:")) mkdirSync("data", { recursive: true });
   const client = createClient({
     url,

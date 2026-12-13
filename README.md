@@ -1,4 +1,6 @@
-# IdeaNest
+# Qütfy
+
+**Skip the noise. Curated wisdom, plucked daily.**
 
 A personal, Deepstash-style app: paste an article, YouTube link, PDF or text and an LLM
 distills it into idea cards. Cards live in your stash (tags, collections, search, stars) and
@@ -64,7 +66,7 @@ During the day, add things with **Save for later** (links or text; they show as 
 the evening, on your laptop:
 
 ```bash
-cp .env.nightly.example .env.nightly   # set IDEANEST_URL (your Vercel URL) and IDEANEST_PASSPHRASE
+cp .env.nightly.example .env.nightly   # set QUTFY_URL (your Vercel URL) and QUTFY_PASSPHRASE
 npm run nightly                        # writes cards for the queue + pre-builds 40 Go Deep branches
 npm run nightly -- --deeper=100        # more branches   (--no-deeper to skip, --dry to just list)
 ```

@@ -28,7 +28,7 @@ export default function DepthPicker({ value, onChange }: { value: Depth; onChang
   );
 }
 
-const KEY = "ideanest_depth";
+const KEY = "qutfy_depth";
 export function loadDepth(): Depth {
   try {
     const v = localStorage.getItem(KEY);

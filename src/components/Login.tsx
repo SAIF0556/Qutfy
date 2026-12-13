@@ -18,7 +18,10 @@ export default function Login({ onDone }: { onDone: () => void }) {
         }
       }}
     >
-      <h1 className="text-2xl font-semibold">IdeaNest</h1>
+      <div>
+        <h1 className="text-2xl font-semibold">Qütfy</h1>
+        <p className="text-sm text-neutral-500">Skip the noise. Curated wisdom, plucked daily.</p>
+      </div>
       <input
         type="password"
         autoFocus

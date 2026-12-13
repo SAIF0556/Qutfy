@@ -30,7 +30,8 @@ Switch it to `gemini` once you have a key.
 
 ## LLM providers (free options)
 
-- `gemini` (default): free tier, handles articles, YouTube links and PDFs.
+- `gemini` (default): free tier, handles articles, YouTube links and PDFs. Starts with `gemini-4-hydrogen`;
+  when a model hits its free-tier rate limit it falls back to `gemini-3.8-flash`, then `gemini-3.5-flash-lite`.
 - `openai`: any OpenAI-compatible endpoint (Groq, OpenRouter free models). Text/articles only.
 - `mock`: for testing.
 

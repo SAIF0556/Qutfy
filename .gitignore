@@ -32,6 +32,9 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# Templates only: every key/token/passphrase in them must stay empty.
+!.env.example
+!.env.nightly.example
 
 # vercel
 .vercel

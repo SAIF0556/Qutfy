@@ -87,7 +87,7 @@ async function run(t: Task): Promise<LlmResult> {
     return await gemini(t);
   } catch (e) {
     if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))
-      throw new Error("The LLM didn't respond within 55 seconds. Try again, or check the model name in .env.local.");
+      throw new Error("The LLM didn't respond within 55 seconds. Try again, or pick a smaller depth.");
     throw e;
   }
 }
@@ -110,10 +110,38 @@ function clean(raw: string): LlmResult {
   return { title: String(json.title || "Untitled"), ideas };
 }
 
+type GeminiTier = { model: string; thinkingLevel?: "LOW" | "MEDIUM" | "HIGH"; maxOutputTokens: number };
+
+// Ordered from most capable to most free-tier headroom. Thinking tokens count toward maxOutputTokens.
+const GEMINI_CHAIN: GeminiTier[] = [
+  { model: "gemini-4-hydrogen", thinkingLevel: "MEDIUM", maxOutputTokens: 2048 },
+  { model: "gemini-3.8-flash", thinkingLevel: "LOW", maxOutputTokens: 1536 },
+  { model: "gemini-3.5-flash-lite", maxOutputTokens: 1024 },
+];
+
+// Model -> time (ms) its rate-limit cooldown ends. Lives per server instance: serverless instances don't share it.
+const cooldownUntil = new Map<string, number>();
+
+// The capture routes allow 60 s, so the whole chain, waits included, has to fit in this.
+const GEMINI_BUDGET_MS = 55_000;
+const GEMINI_ROUNDS = 2;
+
+function isRateLimited(status: number, body: string) {
+  const msg = body.toLowerCase();
+  return status === 429 || status === 503 || msg.includes("resource_exhausted") || msg.includes("quota");
+}
+
+function cooldownMs(body: string) {
+  // Google says when to retry either in the message ("Please retry in 30.3s") or as RetryInfo ("retryDelay": "30s").
+  const m = /retry in ([\d.]+)s/i.exec(body) ?? /"retryDelay":\s*"([\d.]+)s"/.exec(body);
+  return m ? Math.ceil(parseFloat(m[1]) * 1000) : 60_000; // default: one RPM/TPM window
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 async function gemini(t: Task): Promise<LlmResult> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set. Get a free key at aistudio.google.com/apikey.");
-  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
   const parts: unknown[] = [];
   const input = t.input;
@@ -124,46 +152,103 @@ async function gemini(t: Task): Promise<LlmResult> {
     parts.push({ text: `${input.title ? `Title: ${input.title}\n\n` : ""}${input.text}` });
   parts.push({ text: t.prompt });
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: "POST",
-      signal: AbortSignal.timeout(55_000),
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: t.system }] },
-        contents: [{ role: "user", parts }],
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: "OBJECT",
-            properties: {
-              title: { type: "STRING" },
-              ideas: {
-                type: "ARRAY",
-                items: {
-                  type: "OBJECT",
-                  properties: {
-                    text: { type: "STRING" },
-                    tags: { type: "ARRAY", items: { type: "STRING" } },
-                  },
-                  required: ["text", "tags"],
-                },
-              },
-            },
-            required: ["title", "ideas"],
+  const request = {
+    systemInstruction: { parts: [{ text: t.system }] },
+    contents: [{ role: "user", parts }],
+  };
+  const responseSchema = {
+    type: "OBJECT",
+    properties: {
+      title: { type: "STRING" },
+      ideas: {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            text: { type: "STRING" },
+            tags: { type: "ARRAY", items: { type: "STRING" } },
           },
+          required: ["text", "tags"],
         },
-      }),
+      },
     },
-  );
-  if (res.status === 429)
-    throw new Error("Gemini free-tier rate limit hit. Wait a minute and try again.");
-  if (!res.ok) throw new Error(`Gemini error ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("Gemini returned an empty response (content may be blocked).");
-  return clean(text);
+    required: ["title", "ideas"],
+  };
+
+  const deadline = Date.now() + GEMINI_BUDGET_MS;
+  const cutOff = new Set<string>(); // models whose reply hit maxOutputTokens: a retry would be cut off again
+
+  // A round is one pass over the models that are free; waiting for a cooldown doesn't use one up.
+  for (let round = 0; round < GEMINI_ROUNDS; ) {
+    const now = Date.now();
+    const usable = GEMINI_CHAIN.filter((tier) => !cutOff.has(tier.model));
+    if (!usable.length) break;
+    const ready = usable.filter((tier) => (cooldownUntil.get(tier.model) ?? 0) <= now);
+
+    // Every model is cooling down: wait (with jitter) for the first to come back, but only if it is back
+    // within 15 s and the call still fits the time budget afterwards. Otherwise fail now with a retry hint.
+    if (!ready.length) {
+      const soonest = Math.min(...usable.map((tier) => cooldownUntil.get(tier.model) ?? now));
+      const wait = Math.max(1000, soonest - now) + Math.floor(Math.random() * 1000);
+      if (wait > 16_000 || now + wait > deadline - 10_000) break;
+      await sleep(wait);
+      continue;
+    }
+    round++;
+
+    for (const tier of ready) {
+      const remaining = deadline - Date.now();
+      if (remaining < 5_000) break;
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${tier.model}:generateContent`,
+        {
+          method: "POST",
+          signal: AbortSignal.timeout(remaining),
+          headers: { "content-type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify({
+            ...request,
+            generationConfig: {
+              responseMimeType: "application/json",
+              responseSchema,
+              maxOutputTokens: tier.maxOutputTokens,
+              ...(tier.thinkingLevel && { thinkingConfig: { thinkingLevel: tier.thinkingLevel } }),
+            },
+          }),
+        },
+      );
+
+      if (!res.ok) {
+        const body = await res.text();
+        if (isRateLimited(res.status, body)) {
+          const ms = cooldownMs(body);
+          cooldownUntil.set(tier.model, Date.now() + ms);
+          console.warn(`[Gemini] ${tier.model} rate-limited for ${ms} ms, falling back.`);
+          continue; // try the next model straight away
+        }
+        // Anything else (400, 401, 403...) is not fixed by another model: surface it.
+        throw new Error(`Gemini error ${res.status} (${tier.model}): ${body.slice(0, 300)}`);
+      }
+
+      const data = await res.json();
+      const candidate = data?.candidates?.[0];
+      if (candidate?.finishReason === "MAX_TOKENS") {
+        cutOff.add(tier.model);
+        console.warn(`[Gemini] ${tier.model} hit its ${tier.maxOutputTokens}-token cap, falling back.`);
+        continue;
+      }
+      const text = (candidate?.content?.parts ?? []).find(
+        (p: { text?: unknown; thought?: boolean }) => typeof p.text === "string" && !p.thought,
+      )?.text;
+      if (!text) throw new Error("Gemini returned an empty response (content may be blocked).");
+      return clean(text);
+    }
+  }
+
+  if (cutOff.size === GEMINI_CHAIN.length)
+    throw new Error("This content needs a longer answer than the Gemini models allow. Try a smaller depth.");
+  const nextFree = Math.min(...GEMINI_CHAIN.map((tier) => cooldownUntil.get(tier.model) ?? Infinity));
+  const secs = Number.isFinite(nextFree) ? Math.max(1, Math.ceil((nextFree - Date.now()) / 1000)) : 60;
+  throw new Error(`Every Gemini model is at its free-tier limit right now. Try again in about ${secs}s.`);
 }
 
 async function anthropic(t: Task): Promise<LlmResult> {
